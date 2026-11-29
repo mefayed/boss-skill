@@ -977,10 +977,11 @@ export const register: Register = on => {
     const back = await builderBack($, told)
     return { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...(isPerson ? [NUDGE, OPEN_NUDGE] : []), ...back] }
   })
-  // A foreground builder's result reaches the main model with this beside it.
+  // A foreground builder's result, or the next tool after a background hand-back (whose notice can
+  // arrive before the builder is marked ended), reaches the main model with this beside it.
   on('classic.PostToolUse', async ($, e, next) => {
     const ran = await next(e)
-    if (e.agent_id !== undefined || (e.tool_name !== 'Agent' && e.tool_name !== 'Task') || !(await read($, learn)).isBoss) return ran
+    if (e.agent_id !== undefined || !(await read($, learn)).isBoss) return ran
     const back = await builderBack($, told)
     return back.length === 0 ? ran : { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...back] }
   })

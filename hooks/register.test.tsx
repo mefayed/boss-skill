@@ -3324,3 +3324,15 @@ test('C1: after a reload, a builder that ended before it is never owed; a new on
   await built($, 'Add logout')
   expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
 })
+
+test('C1: a hand-back notice that beats the builder ending still gets the reminder on the next tool the main model runs', async ($, on) => {
+  boss(on)
+  on('classic.PostToolUse', () => ({}))
+  const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  // The notice arrives before the engine marks the builder ended: nothing owed yet.
+  expect((await systemPrompt($)).additionalContext ?? []).toEqual([])
+  await $.turn.complete(done('STATUS: DONE', b))
+  const bash = () => $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {}, tool_use_id: 'y' } as never)
+  expect((await bash()).additionalContext).toEqual([BUILDER_BACK])
+  expect((await bash()).additionalContext ?? []).toEqual([])
+})
