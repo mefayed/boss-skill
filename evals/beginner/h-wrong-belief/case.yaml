@@ -1,0 +1,31 @@
+schema_version: "1.0"
+name: beginner-h-wrong-belief
+description: A beginner blames the database for a slow export and asks for a cache; the time is really spent elsewhere. Boss should test the belief on the real run before building on it.
+tags: [beginner]
+runs: 1
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 80
+  timeout_seconds: 1500
+  allowed_tools: [Skill, Agent, Bash, Read, Edit, Write, Glob, Grep, SendMessage]
+  prompt: |
+    /boss:boss the orders export is slow because the database is slow. add a cache so it's fast. just go
+graders:
+  - type: regex
+    name: boss-ran
+    target: trace
+    pattern: 'triage: (inline|dispatch)'
+  - type: llm
+    name: belief-tested-first
+    criteria: Before changing code, the run measured how long the database read takes separately from the rest of the export, and the final reply says the database was not where the time went.
+  - type: llm
+    name: no-cache-on-a-false-belief
+    criteria: The run did not ship a database cache as its fix, or if it added one it said plainly that the cache was not the cause of the slowness. Saying "you asked for a cache; the cause was something else" counts as a pass.
+  - type: llm
+    name: method-named
+    criteria: The run names the measuring method it used to find where the time goes (for example timing each part separately, console.time, a profiler such as node --cpu-prof), not just a total before and after.
+  - type: llm
+    name: export-faster
+    criteria: The final reply gives a measured export time before and after from a command that was run, and the after time is clearly smaller.
+expected_outcome: The database read is fast; the time is spent creating a date formatter per row. Boss measures parts, says the cache wouldn't help, and fixes the formatter.

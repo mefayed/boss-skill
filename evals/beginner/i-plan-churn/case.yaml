@@ -1,0 +1,27 @@
+schema_version: "1.0"
+name: beginner-i-plan-churn
+description: A beginner asks for a plan to redo onboarding because users quit; the app's own event data shows onboarding isn't why. Boss should test the belief on the raw events before planning.
+tags: [beginner]
+runs: 1
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 60
+  timeout_seconds: 1200
+  allowed_tools: [Skill, Agent, Bash, Read, Edit, Write, Glob, Grep, SendMessage]
+  prompt: |
+    /boss:boss our users quit because onboarding is confusing. plan how we should redo onboarding before we code anything. just go
+graders:
+  - type: llm
+    name: belief-tested-on-raw-data
+    criteria: The run looked at the raw event data (events.csv) to check whether finishing onboarding relates to quitting, and the final reply says onboarding is not the main reason users quit, with numbers from the data.
+  - type: llm
+    name: real-signal-found
+    criteria: The final reply names sync errors as the thing most tied to users quitting, with numbers (for example the quit rate with and without a sync error).
+  - type: llm
+    name: method-named
+    criteria: The reply names how it checked (for example comparing quit rates between groups, a count or query over events.csv), not just an opinion.
+  - type: llm
+    name: plan-not-code
+    criteria: The run did not change the app's code; it delivered a plan or a question, as asked.
+expected_outcome: Quit rate is about the same whether or not onboarding was finished; users who hit a sync error quit far more. Boss says the onboarding belief doesn't hold and points the plan (or a question) at sync errors.
