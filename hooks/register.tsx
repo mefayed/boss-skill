@@ -5,7 +5,7 @@ import type { BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLive
 import { outsideRun, readContract, readInspection, readQuestions, readStatus, short } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
 import { bashRule, clean, inRoots, inScratch, scratchRoot, within, type Roots } from './guard'
-import { AFTER_COMPACT, BUILDER_BACK, hasRepo, isLessonFile, NEED_REPO, NUDGE, OPEN_NUDGE, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, withLessons, withoutCode } from './learn'
+import { AFTER_COMPACT, BUILDER_BACK, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, NEED_REPO, NO_PASS, NUDGE, OPEN_NUDGE, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -291,13 +291,40 @@ function shortModel(model: string | undefined): string {
 
 const isBuilder = (lane: BossLiveLane) => lane === 'builder' || lane === 'builder-deep'
 
-// Builders that handed back with no inspector sent since; each is told once.
-async function builderBack($: $, told: Set<string>): Promise<string[]> {
+// Builders that handed back with no inspector sent since.
+async function owedBuilders($: $): Promise<string[]> {
   const { agents } = await read($, live)
   const all = Object.entries(agents)
-  const owed = all.filter(([id, a]) => isBuilder(a.lane) && a.endedAt !== undefined && a.stopped !== true && !told.has(id) && !all.some(([, b]) => b.lane === 'inspector' && b.startedAt >= a.startedAt))
-  owed.forEach(([id]) => told.add(id))
+  return all.filter(([, a]) => isBuilder(a.lane) && a.endedAt !== undefined && a.stopped !== true && !all.some(([, b]) => b.lane === 'inspector' && b.startedAt >= a.startedAt)).map(([id]) => id)
+}
+// Each owed builder is told once.
+async function builderBack($: $, told: Set<string>): Promise<string[]> {
+  const owed = (await owedBuilders($)).filter(id => !told.has(id))
+  owed.forEach(id => told.add(id))
   return owed.length === 0 ? [] : [BUILDER_BACK]
+}
+
+// A final reply, no agent running and nothing asked, after a build with no inspector PASS that does not
+// say NOT CHECKED or FAIL: sent back once per unproven builder, and once per NOT CHECKED or FAIL verdict.
+async function unproven($: $, answer: string, asked: boolean, sent: Set<string>): Promise<string | null> {
+  const { jobs, proof, agents } = await read($, live)
+  // A builder is proven only by a verdict that came after it, never by an inspector merely starting.
+  const doneAt = proof?.verdict != null ? (proof.doneAt ?? -1) : -1
+  const open = Object.entries(agents)
+    .filter(([id, a]) => isBuilder(a.lane) && a.endedAt !== undefined && a.stopped !== true && !sent.has(id) && doneAt < a.endedAt)
+    .map(([id]) => id)
+  // A stored NOT CHECKED or FAIL verdict counts once, keyed by when it came, so later chat turns are never nagged.
+  const verdict = proof?.verdict === 'NOT CHECKED' || proof?.verdict === 'FAIL' ? `verdict:${proof.doneAt}` : null
+  const due = [...open, ...(verdict !== null && !sent.has(verdict) ? [verdict] : [])]
+  // A reply that says NOT CHECKED or FAIL settles what is due so far.
+  if (/\bNOT CHECKED\b|\bFAIL\b/.test(answer)) {
+    due.forEach(id => sent.add(id))
+    return null
+  }
+  if (asked || Object.keys(jobs).length > 0 || QUESTION.test(withoutCode(answer))) return null
+  if (due.length === 0) return null
+  due.forEach(id => sent.add(id))
+  return NO_PASS
 }
 
 // The session's scratch root: its scratchpad, else its claude-N TMPDIR (null: neither).
@@ -764,9 +791,19 @@ async function wake($: $, id: string) {
 export const register: Register = on => {
   // Builders already reminded (or ended before this load); it starts over on each load.
   const told = new Set<string>()
+  // Builders whose final reply was already sent back, apart from `told`.
+  const sentBack = new Set<string>()
+  // An inspector brief's shape is refused once per owed builder, or once a turn when none is owed.
+  const shaped = new Set<string>()
+  let isShapedThisTurn = false
   on('session.start', async ($, e, next) => {
     // A builder that ended before this load (a reload or a resumed session) is history, never owed.
-    for (const [id, a] of Object.entries((await read($, live)).agents)) if (isBuilder(a.lane) && a.endedAt !== undefined) told.add(id)
+    for (const [id, a] of Object.entries((await read($, live)).agents)) {
+      if (isBuilder(a.lane) && a.endedAt !== undefined) {
+        told.add(id)
+        sentBack.add(id)
+      }
+    }
     await $.command.register({
       name: 'boss-live',
       description: 'Show or hide the boss-live card',
@@ -810,10 +847,22 @@ export const register: Register = on => {
       if (why !== null) return { deny: `boss-live: REPO ${repo} is ${why} — brief the project's own folder` }
     }
     // An agent that writes or tests must know which repo: one once inspected the wrong one.
-    if (lane !== undefined && (isBuilder(lane) || lane === 'inspector') && !hasRepo(e.prompt)) return { deny: NEED_REPO }
+    if (lane !== undefined && isBuilder(lane) && !hasRepo(e.prompt)) return { deny: NEED_REPO }
+    // An inspector's first brief is the person's words only: a missing REPO is refused every time, the
+    // shape once, so the next try passes even if still mis-shaped. Either refusal uses up the shape's.
+    if (lane === 'inspector') {
+      const owed = await owedBuilders($)
+      const isFirst = owed.length === 0 ? !isShapedThisTurn : owed.some(id => !shaped.has(id))
+      if (!hasRepo(e.prompt) || (isFirst && !isInspectorBrief(e.prompt))) {
+        owed.forEach(id => shaped.add(id))
+        isShapedThisTurn = true
+        return { deny: INSPECTOR_BRIEF }
+      }
+    }
     // The owner's lessons, read from disk at each dispatch, so one learned mid-run reaches the next agent.
     const prompt = lane === undefined ? e.prompt : withLessons(e.prompt, await recall($, lane))
-    const ran = await next(prompt === e.prompt ? e : { ...e, prompt })
+    // The inspector runs in the foreground: its first human test comes back before the second message.
+    const ran = await next(lane === 'inspector' ? { ...e, prompt, background: false } : prompt === e.prompt ? e : { ...e, prompt })
     if (lane !== undefined && ran.agentId !== undefined) {
       // A boss agent makes this a boss session.
       await update($, learn, s => (s.isBoss ? s : { ...s, isBoss: true }))
@@ -865,7 +914,10 @@ export const register: Register = on => {
       mainTurnSeq = ++seq
       mainTurn = { id: e.turnId, running: true, at: await $.clock.now(), hasCall: false }
       // A turn with words of its own starts the reply checks over; a continuation does not.
-      if (e.text !== '') await update($, learn, s => ({ ...s, asked: false, wroteMemory: false, blocked: false }))
+      if (e.text !== '') {
+        await update($, learn, s => ({ ...s, asked: false, wroteMemory: false, blocked: false }))
+        isShapedThisTurn = false
+      }
       // A message typed over the last turn, now run as this one, answers the wait.
       const text = e.text.trim()
       const isAnswer = text !== '' && [...typedOver.values()].some(typed => typed.trim() !== '' && text.includes(typed.trim()))
@@ -985,13 +1037,14 @@ export const register: Register = on => {
     const back = await builderBack($, told)
     return back.length === 0 ? ran : { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...back] }
   })
-  // A reply that asks in prose, or says it learned with nothing written, goes back once per turn.
+  // A reply that asks in prose, says it learned with nothing written, or hides an unproven build goes back once per turn.
   on('classic.Stop', async ($, e, next) => {
     const ran = await next(e)
     const s = await read($, learn)
     if (e.agent_id !== undefined || e.stop_hook_active || s.blocked || !s.isBoss) return ran
     const hasPicker = await $.tool.list().then(tools => tools.some(t => t.name === 'AskUserQuestion'), () => false)
-    const problem = replyProblem(e.last_assistant_message ?? '', s, hasPicker)
+    const answer = e.last_assistant_message ?? ''
+    const problem = replyProblem(answer, s, hasPicker) ?? (await unproven($, answer, s.asked, sentBack))
     if (problem === null) return ran
     await update($, learn, now => ({ ...now, blocked: true }))
     return { ...ran, block: problem }

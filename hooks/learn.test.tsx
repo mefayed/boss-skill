@@ -5,7 +5,7 @@ import type { On } from 'claude-code'
 const NUDGE =
   'Boss: if this message corrects you or states a like, dislike or standing preference, save or sharpen the lesson (global or project) and read it back before saying learned.'
 const OPEN_NUDGE =
-  'Boss: before this turn\'s first edit or agent, start a line with `triage:`, then for a build one with `adding:` naming the expert steps you add (or `adding: nothing beyond what you asked`).'
+  'Boss: before this turn\'s first edit or agent, start a line with exactly `triage: dispatch`, `triage: inline` or `triage: errand`. Dispatch and errand mean an agent does that work, never you; a live write is never inline. For a build, add a line with `adding:` naming the expert steps you add (or `adding: nothing beyond what you asked`).'
 const ASK = "Ask as numbered questions (`1. Q? — I'd pick X`) or the picker."
 const PICKER = 'Ask these choices through the AskUserQuestion picker (your pick first, marked Recommended), not as text lines.'
 const SAVE = 'Write the lesson and read it back before saying it is saved.'
@@ -132,7 +132,10 @@ test('a builder or inspector brief without an absolute REPO path is refused', as
   const REFUSED = 'boss-live: add REPO: <absolute path> to the brief'
   expect((await spawn($, 'boss:builder', 'GOAL: add a flag')).deny).toBe(REFUSED)
   expect((await spawn($, 'boss:builder-deep', 'REPO: my repo\nGOAL: add a flag')).deny).toBe(REFUSED)
-  expect((await spawn($, 'boss:inspector', 'ASK: does it work?')).deny).toBe(REFUSED)
+  // An inspector's refusal names its whole brief shape, REPO included; a missing REPO is refused every time.
+  const INSPECTOR = 'boss-live: inspector brief needs REPO: <absolute path> and ASK: (the person\'s messages, verbatim, from the run file), plus SCRATCH: and the READ-ONLY line, nothing else; CONTRACT, BASELINE and REQUIRED go in the second message (inspect.md)'
+  expect((await spawn($, 'boss:inspector', 'ASK: does it work?')).deny).toBe(INSPECTOR)
+  expect((await spawn($, 'boss:inspector', 'ASK: does it work?')).deny).toBe(INSPECTOR)
   expect((await spawn($, 'boss:builder', `REPO: ${REPO}\nGOAL: add a flag`)).agentId).toBe('job-id')
   expect((await spawn($, 'boss:inspector', `ASK: does it work?\nREPO: ${REPO}`, 'check')).agentId).toBe('check-id')
   expect((await spawn($, 'boss:errand', 'ASK: what version?', 'look')).agentId).toBe('look-id')
@@ -338,7 +341,7 @@ test('flow 7: a boss run under the guard: a builder loops over its files, an ins
   await asBoss($)
   await say($, '/boss rename the flag, and from now on keep reports short')
   const built = await spawn($, 'boss:builder', `GOAL: rename the flag\n**REPO:** \`${REPO}\`\nFILES: src/*.ts`, 'build')
-  const inspected = await spawn($, 'boss:inspector', `REPO: ${REPO} (the app)\nCONTRACT: flag renamed`, 'inspect')
+  const inspected = await spawn($, 'boss:inspector', `REPO: ${REPO} (the app)\nASK: rename the flag\nSCRATCH: ${SCRATCH}\nREAD-ONLY: never edit the repo`, 'inspect')
   expect([(built as { deny?: string }).deny, (inspected as { deny?: string }).deny]).toEqual([undefined, undefined])
   const b = `${built.agentId}`
   const i = `${inspected.agentId}`

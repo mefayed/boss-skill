@@ -12,13 +12,18 @@ export const NUDGE =
 // The opening lines boss prints before it acts. A reminder beside the person's message, never a
 // refusal: refusing edits until they appeared made live runs stall or give up (2026-11-28).
 export const OPEN_NUDGE =
-  'Boss: before this turn\'s first edit or agent, start a line with `triage:`, then for a build one with `adding:` naming the expert steps you add (or `adding: nothing beyond what you asked`).'
+  'Boss: before this turn\'s first edit or agent, start a line with exactly `triage: dispatch`, `triage: inline` or `triage: errand`. Dispatch and errand mean an agent does that work, never you; a live write is never inline. For a build, add a line with `adding:` naming the expert steps you add (or `adding: nothing beyond what you asked`).'
 // Reminders to the main model, like the two above: never a refusal.
 export const BUILDER_BACK =
-  "Boss: builder back. Read the change, then read inspect.md and send the inspector; your own re-read is not the independent check. Can't run it: report `first human test: NOT CHECKED — <reason>`."
+  "Boss: builder back. Read the full change; your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Then send the inspector in the foreground with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE and REQUIRED (inspect.md). The report says `first human test:` PASS or `NOT CHECKED — <reason>`."
 export const AFTER_COMPACT =
-  "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file."
+  "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file. A build not yet inspected: read inspect.md before the inspector."
+// A final reply sent back once (a reminder, never a refusal): the build has no inspector PASS and the reply hides it.
+export const NO_PASS =
+  "Boss: a builder's change has no inspector PASS and this reply does not say so. Send the inspector (inspect.md), or add `first human test: NOT CHECKED — <reason>` and name what you ran as `substitute:`."
 export const NEED_REPO = 'boss-live: add REPO: <absolute path> to the brief'
+export const INSPECTOR_BRIEF =
+  "boss-live: inspector brief needs REPO: <absolute path> and ASK: (the person's messages, verbatim, from the run file), plus SCRATCH: and the READ-ONLY line, nothing else; CONTRACT, BASELINE and REQUIRED go in the second message (inspect.md)"
 export const REWRITE = 'boss: edit memory files with Edit, never rewrite them with Write — another session may have just added a lesson'
 const ASK_NUMBERED = "Ask as numbered questions (`1. Q? — I'd pick X`) or the picker."
 const ASK_PICKER = 'Ask these choices through the AskUserQuestion picker (your pick first, marked Recommended), not as text lines.'
@@ -92,6 +97,11 @@ export function withLessons(brief: string, lessons: string[]): string {
 export const repoLines = (brief: string) =>
   [...brief.matchAll(/^\s*(?:\*\*)?REPO(?:\*\*)?\s*:(?:\*\*)?(.*)$/gm)].map(m => (m[1] ?? '').replace(/`/g, '').trim()).filter(line => line.startsWith('/'))
 export const hasRepo = (brief: string) => repoLines(brief).length > 0
+// A line that starts with the label, bold or not: `ASK: x`, `**ASK:** x`.
+const hasLine = (brief: string, label: string) => new RegExp(`^\\s*(?:\\*\\*)?${label}(?:\\*\\*)?\\s*:`, 'm').test(brief)
+// An inspector's first brief has ASK, and nothing of the second message unless its FIRST HUMAN TEST is there too.
+export const isInspectorBrief = (brief: string) =>
+  hasLine(brief, 'ASK') && (hasLine(brief, 'FIRST HUMAN TEST') || !['CONTRACT', 'REQUIRED', 'BASELINE'].some(label => hasLine(brief, label)))
 
 // The file a Write or Edit would leave; null when it can't be known (the tool then decides).
 export async function resultText($: $, call: object, path: string): Promise<string | null> {

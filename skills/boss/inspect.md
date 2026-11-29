@@ -29,12 +29,12 @@ Read when SKILL.md's inspect trigger fires: at step 6 after every dispatched bui
   - sonnet by default.
   - opus when the diff touches an Always-dispatch area, the build ran in an opus lane, or the user said "think more".
   - Never haiku. "careful with tokens" or "cheaper" never lowers it or skips it. A user naming haiku for it: say once that it can't verify reliably, then use sonnet.
-- Foreground. Just before dispatch, take a fresh run baseline: re-run the step-3 content-baseline command now, and take HEAD, `git for-each-ref --format='%(refname) %(objectname)'` and `git stash list` alongside, all in one batched command, never dropping one. Compare against these fresh values only, never the pre-build record.
+- Foreground. Just before dispatch, take a fresh run baseline: re-run the step-3 content-baseline command now, and take HEAD, `git for-each-ref --format='%(refname) %(objectname)'` and `git stash list` alongside, all in one batched command, never dropping one. Compare against these fresh values only, never the pre-build record. No git (a live system, a folder outside version control): the run baseline is a `shasum` of the saved before-state, and the run file says the git baselines were skipped; work with both takes both.
 
 ## Brief — mechanical, two phases
 Phase 1 (the dispatch):
 
-    ASK: the user's own messages for this task, verbatim, in order
+    ASK: the user's own messages for this task, verbatim, in order (after a compaction, from the run file)
     REPO: <absolute path of the repo under test>
     SCRATCH: <absolute scratchpad path>/inspect-<slug>/
     READ-ONLY — no repo edits and no state-changing commands outside SCRATCH; a check that needs one is NOT CHECKED.
@@ -44,13 +44,13 @@ Record its FIRST HUMAN TEST line word for word, in the run file (SKILL.md step 3
 Phase 2 (SendMessage, same agent):
 
     CONTRACT: the step-1 contract as written, FIRST HUMAN TEST line first
-    BASELINE: <step-3 recorded HEAD sha; with nothing built this session, `git rev-parse HEAD` for uncommitted work>
+    BASELINE: <step-3 recorded HEAD sha; with nothing built this session, `git rev-parse HEAD` for uncommitted work; with no git, the path of the saved before-state>
     REQUIRED: first human test; one case the gates do not cover; specialist: <area> for each of auth/permissions, migration, concurrency that your step-4 diff read found touched, and `specialist: security` for security or CVE work (none → omit)
 
 SendMessage cannot reach the same agent ("could not be resumed", seen in headless runs): dispatch a fresh inspector with one brief — FIRST HUMAN TEST (the recorded phase-1 line, word for word), then ASK, REPO, SCRATCH, the READ-ONLY line, CONTRACT, BASELINE and REQUIRED. The test stays frozen because you hold it. It counts as the same inspector run; say "inspector resumed as a fresh agent" in the report.
 
 REQUIRED is a list of area names, never your reasoning about them.
-Never add a GOAL, a paraphrase, the builder's report, your review notes, your theory of cause, or the files you expect it to look at. Leave a wrong theory of cause in the ASK: the inspector tests the symptom.
+Never add a GOAL, a paraphrase, the builder's report, your review notes, your theory of cause, or the files you expect it to look at. Leave a wrong theory of cause in the ASK: the inspector tests the symptom. Never tell it what it may not check, or that someone else covers a check: what it cannot run safely, it reports NOT CHECKED itself.
 
 ## After it replies
 1. Re-take the run baseline and compare it with the one taken just before dispatch. If content, HEAD, refs or stash changed:
@@ -59,7 +59,7 @@ Never add a GOAL, a paraphrase, the builder's report, your review notes, your th
 2. Compare the FIRST HUMAN TEST line of the phase-2 reply with the one you recorded from phase 1, word for word, always. The recorded one is the frozen test. If they differ, the test moved: the verdict is not accepted, whatever the rows say. Run the recorded phase-1 test yourself on the real path and report the move.
 3. Recompute the verdict against REQUIRED plus any added rows returned, not against the stated VERDICT. Any FAIL row is FAIL. Otherwise any REQUIRED row that is missing, or any returned row, REQUIRED or added, that is NOT CHECKED or lacks pasted setup, command and output (values masked as `***` still count), is NOT CHECKED. Otherwise PASS. The effective verdict is the stricter of that and the stated VERDICT (FAIL over NOT CHECKED over PASS); say so when they disagree. Accepted means: the baseline is unchanged, the first human test is unchanged, and the effective verdict is PASS. Only an accepted verdict is exempt from SKILL.md step 7's re-run.
 4. PASS: its FIRST HUMAN TEST, command and key output become the report's evidence, in its how-to-try line. Just before reporting it, re-take the run baseline and compare it with the one taken after that inspection: a change since in files its diff covered → re-inspect (within item 7's three runs), or name exactly which result lacks current evidence. A later subtask's own files don't count.
-5. NOT CHECKED: report which checks and why, with the install offer. Run the nearest available check yourself, and run the migration round-trip yourself if it was the one not checked. Name what you ran as a substitute, never as an upgrade to a pass.
+5. NOT CHECKED: report which checks and why, with the install offer. Run the nearest available check yourself; on a live system that check is read-only, and a test that writes there (a real chat, a real order) goes to the person in the how-to-try line as the inspector's exact command. Run the migration round-trip yourself if it was the one not checked. Name what you ran as a substitute, never as an upgrade to a pass.
 6. FAIL: reproduce it once yourself, from a fresh copy of the starting state in a new scratch folder, with the pasted setup and then the pasted command. Never on state an earlier run touched. Refill a `***` with a scratch credential you create in the same role and session state, or from the env variable that line names; never print the value, and whatever you forward or report keeps the `***`. Can't refill it: you could not re-run it, so the FAIL stands and goes to the user.
    - It reproduces, so it is a defect. On the command path with nothing built this session: report it and offer the fix, change nothing. Otherwise use SKILL.md step 5. Small: fix it yourself. Substantial: the one delta bounce to the builder, carrying only the failing setup, command and output. If the bounce was already spent in review, take over (SKILL.md step 5: a fresh opus builder).
    - After a fix (yours or the bounced builder's) inside the files the failing rows exercise, SendMessage the same inspector "The tree changed. Re-run your planned checks from fresh copies, no new ones", with the run baseline taken again around it. After a takeover, or a fix that touches files outside them, dispatch a fresh inspector instead: the one-brief form above, the recorded FIRST HUMAN TEST carried forward word for word, REQUIRED rebuilt from the new diff. It counts toward item 7's three runs.
@@ -70,7 +70,7 @@ Never add a GOAL, a paraphrase, the builder's report, your review notes, your th
 
 ## Report line
 - `first human test (inspector, <model>): PASS — <command> → <key output>`
-- `first human test: NOT CHECKED — <reason>; install: <cmd>`
+- `first human test: NOT CHECKED — <reason>`, then `substitute: <what was run> → <result>` if anything was; `install: <cmd>` only when a missing tool caused it
 - FAIL left open: the command and output, and the rounds tried.
 - Security or CVE work: `attack: <command> → refused in this test (seen succeeding before the fix) — candidate fix — needs expert review`; never seen succeeding before → `unproven`, never "fixed".
 

@@ -37,8 +37,8 @@ function engine(on: On) {
 async function spawn($: Engine, subagentType: string, description: string, model?: string, prompt = 'brief') {
   await $.agent.spawn({
     tool_use_id: `t-${description}`,
-    // Builders and inspectors are refused without a REPO line.
-    prompt: `REPO: /repo\n${prompt}`,
+    // Builders and inspectors are refused without a REPO line, an inspector's first brief without ASK.
+    prompt: `REPO: /repo\n${/inspector/.test(subagentType) ? 'ASK: x\n' : ''}${prompt}`,
     description,
     subagentType,
     model,
@@ -3272,9 +3272,9 @@ test('C1: a status --json call boss runs ends the job when it shows a finished s
 })
 
 const BUILDER_BACK =
-  "Boss: builder back. Read the change, then read inspect.md and send the inspector; your own re-read is not the independent check. Can't run it: report `first human test: NOT CHECKED — <reason>`."
+  "Boss: builder back. Read the full change; your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Then send the inspector in the foreground with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE and REQUIRED (inspect.md). The report says `first human test:` PASS or `NOT CHECKED — <reason>`."
 const AFTER_COMPACT =
-  "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file."
+  "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file. A build not yet inspected: read inspect.md before the inspector."
 const agentBack = ($: Engine) => $.classic.PostToolUse({ tool_name: 'Agent', tool_input: {}, tool_response: {}, tool_use_id: 'x' } as never)
 const systemPrompt = ($: Engine) => $.classic.UserPromptSubmit({ prompt: 'Agent "x" finished', source: 'system' } as never)
 
@@ -3335,4 +3335,189 @@ test('C1: a hand-back notice that beats the builder ending still gets the remind
   const bash = () => $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {}, tool_use_id: 'y' } as never)
   expect((await bash()).additionalContext).toEqual([BUILDER_BACK])
   expect((await bash()).additionalContext ?? []).toEqual([])
+})
+
+// The inspector runs in the foreground: its first human test comes back before the second message.
+test('H11: an inspector asked for in the background is started in the foreground; a resume and other lanes keep theirs', async ($, on) => {
+  mock.clock(on)
+  on('tool.call', () => ({ result: {} }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  // What reaches the engine, by tool call: a spawn's `t-`, a resume's `r-`.
+  const asked: Record<string, boolean> = {}
+  on('agent.spawn', (_, e) => {
+    asked[e.tool_use_id] = e.background
+    return { model: 'claude-sonnet-4-5', agentId: `${e.description}-id` }
+  })
+  expect((await $.agent.spawn({
+    tool_use_id: 't-Check login', prompt: 'REPO: /repo\nASK: x', description: 'Check login', subagentType: 'boss:inspector',
+    provider: { plugin: 'boss', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
+  })).agentId).toBe('Check login-id')
+  await spawn($, 'inspector', 'Test the fix', 'sonnet')
+  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  await resume($, 'boss:inspector', 'Check login', 'CONTRACT: login works')
+  expect(asked).toEqual({ 't-Check login': false, 't-Test the fix': false, 't-Add login': true, 'r-Check login': true })
+})
+
+const INSPECTOR_BRIEF =
+  "boss-live: inspector brief needs REPO: <absolute path> and ASK: (the person's messages, verbatim, from the run file), plus SCRATCH: and the READ-ONLY line, nothing else; CONTRACT, BASELINE and REQUIRED go in the second message (inspect.md)"
+const PHASE_ONE = 'REPO: /repo\nASK: add a login page\nSCRATCH: /private/tmp/claude-501/s\nREAD-ONLY: never edit the repo'
+const ONE_BRIEF = `FIRST HUMAN TEST: open /login, sign in, see the home page\n${PHASE_ONE}\nCONTRACT: login works\nBASELINE: 3 pass\nREQUIRED: login route`
+// An inspector brief exactly as written, no line added.
+const inspector = async ($: Engine, prompt: string, description = 'Check login') =>
+  (await $.agent.spawn({
+    tool_use_id: `t-${description}`, prompt, description, subagentType: 'boss:inspector',
+    provider: { plugin: 'boss', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
+  })) as { agentId?: string; deny?: string }
+
+test('H12: a phase-1 brief and the one-brief fallback pass; a brief with no ASK is refused once a turn, then passes', async ($, on) => {
+  boss(on)
+  await begin($, 'm1')
+  expect((await inspector($, PHASE_ONE, 'p1')).deny).toBeUndefined()
+  expect((await inspector($, ONE_BRIEF, 'one')).deny).toBeUndefined()
+  expect((await inspector($, 'REPO: /repo\nSCRATCH: /s', 'no ask')).deny).toBe(INSPECTOR_BRIEF)
+  expect((await inspector($, 'REPO: /repo\nSCRATCH: /s', 'no ask')).agentId).toBe('no ask-id')
+  await begin($, 'm2')
+  expect((await inspector($, 'REPO: /repo\nSCRATCH: /s', 'no ask 2')).deny).toBe(INSPECTOR_BRIEF)
+  expect((await inspector($, 'REPO: /repo\nSCRATCH: /s', 'no ask 2')).deny).toBeUndefined()
+})
+
+test('H12: CONTRACT, BASELINE or REQUIRED with no FIRST HUMAN TEST is refused once per owed builder', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm1')
+  await built($)
+  const early = `${PHASE_ONE}\nCONTRACT: login works`
+  expect((await inspector($, early, 'early')).deny).toBe(INSPECTOR_BRIEF)
+  expect((await inspector($, early, 'early')).deny).toBeUndefined()
+  await clock.advance(1000)
+  await built($, 'Add logout')
+  expect((await inspector($, `${PHASE_ONE}\nREQUIRED: logout route`, 'early 2')).deny).toBe(INSPECTOR_BRIEF)
+  expect((await inspector($, `${PHASE_ONE}\nREQUIRED: logout route`, 'early 2')).deny).toBeUndefined()
+})
+
+test('H12: an inspector with no absolute REPO is refused every time, with the same message', async ($, on) => {
+  boss(on)
+  await begin($, 'm1')
+  for (let k = 0; k < 2; k++) expect((await inspector($, 'ASK: add a login page\nSCRATCH: /s', `no repo ${k}`)).deny).toBe(INSPECTOR_BRIEF)
+  expect((await inspector($, PHASE_ONE, 'fixed')).deny).toBeUndefined()
+  // Refused for REPO with no ASK either: REPO added, the next try passes, ASK or not.
+  await begin($, 'm2')
+  expect((await inspector($, 'SCRATCH: /s', 'bare')).deny).toBe(INSPECTOR_BRIEF)
+  expect((await inspector($, 'REPO: /repo\nSCRATCH: /s', 'bare')).deny).toBeUndefined()
+})
+
+const SENT_BACK =
+  'Boss: a builder\'s change has no inspector PASS and this reply does not say so. Send the inspector (inspect.md), or add `first human test: NOT CHECKED — <reason>` and name what you ran as `substitute:`.'
+const finalReply = async ($: Engine, answer: string) => (await $.classic.Stop({ stop_hook_active: false, last_assistant_message: answer })).block
+
+test('H13: a builder with no inspector since sends the final reply back once, and never again for that builder', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm1')
+  await built($)
+  expect(await finalReply($, 'Login added.')).toBe(SENT_BACK)
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+  await begin($, 'm2', 'and now?')
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+  // A second builder is owed on its own.
+  await clock.advance(1000)
+  await built($, 'Add logout')
+  await begin($, 'm3', 'go on')
+  expect(await finalReply($, 'Logout added.')).toBe(SENT_BACK)
+})
+
+test('H13: silent in a session that never ran boss, on inline-only work and while an agent runs; fires once the builder is back', async ($, on) => {
+  boss(on)
+  await begin($, 'm1')
+  expect(await finalReply($, 'Done.')).toBeUndefined()
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  await begin($, 'm2')
+  expect(await finalReply($, 'Done.')).toBeUndefined()
+  await built($)
+  await spawn($, 'boss:errand', 'Look up', 'haiku')
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+  await $.turn.complete(done('found it', 'Look up-id'))
+  expect(await finalReply($, 'Login added.')).toBe(SENT_BACK)
+})
+
+test('H13: silent on a Reply go ask or a picker turn, which fire on the next plain reply; a NOT CHECKED reply settles the builder', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm1')
+  await built($)
+  expect(await finalReply($, '1. Keep the old route? — I\'d pick yes\nReply "go" to take my picks.')).toBeUndefined()
+  await begin($, 'm2', 'go')
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Keep the old route?' }] } as never)
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+  await begin($, 'm3', 'yes')
+  expect(await finalReply($, 'Login added.')).toBe(SENT_BACK)
+  await clock.advance(1000)
+  await built($, 'Add logout')
+  await begin($, 'm4', 'and logout?')
+  expect(await finalReply($, 'Logout added.\nfirst human test: NOT CHECKED — no browser\nsubstitute: ran the unit tests')).toBeUndefined()
+  await begin($, 'm5', 'pushed?')
+  expect(await finalReply($, 'Pushed.')).toBeUndefined()
+})
+
+test('H13: silent on a clean PASS after an inspector; a NOT CHECKED board sends back a reply that hides it', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm1')
+  await built($)
+  await clock.advance(1000)
+  await inspected($, 'Check login', PASSED)
+  expect(await finalReply($, 'Login added and proven.')).toBeUndefined()
+  await clock.advance(1000)
+  await built($, 'Add logout')
+  await clock.advance(1000)
+  await inspected($, 'Check logout', UNCHECKED)
+  expect(await finalReply($, 'Logout added.')).toBe(SENT_BACK)
+  await begin($, 'm2', 'and?')
+  expect(await finalReply($, 'Logout added. first human test: NOT CHECKED — no logs')).toBeUndefined()
+})
+
+test('H13: the reply check wins when both apply, and the builder is still owed after it', async ($, on) => {
+  boss(on)
+  await begin($, 'm1')
+  await built($)
+  expect(await finalReply($, 'Done. (learned: keep it short)')).toBe('Write the lesson and read it back before saying it is saved.')
+  expect(await finalReply($, 'Done. (learned: keep it short)')).toBeUndefined()
+  await begin($, 'm2', 'ok')
+  expect(await finalReply($, 'Login added.')).toBe(SENT_BACK)
+})
+
+test('H13: a stored NOT CHECKED verdict sends back once, never again on later chat turns', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm1')
+  await built($)
+  await clock.advance(1000)
+  await inspected($, 'Check login', UNCHECKED)
+  expect(await finalReply($, 'Login added.')).toBe(SENT_BACK)
+  await begin($, 'm2', 'thanks, what time is it?')
+  expect(await finalReply($, 'It is 5 pm.')).toBeUndefined()
+  await begin($, 'm3', 'ok')
+  expect(await finalReply($, 'Sure.')).toBeUndefined()
+})
+
+test('H13: an inspector that never returns a verdict leaves the build unproven; a hidden FAIL is sent back too', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm1')
+  await built($)
+  await clock.advance(1000)
+  // Phase 1 only: the inspector froze its test, but no CONTRACT and no verdict followed.
+  await inspected($, 'Check login', 'FIRST HUMAN TEST: open /login, sign in, see home')
+  expect(await finalReply($, 'Done: login added.\nTry it: open /login.')).toBe(SENT_BACK)
+  await begin($, 'm2', 'next')
+  await clock.advance(1000)
+  await built($, 'Add logout')
+  await clock.advance(1000)
+  await inspected($, 'Check logout', FAILED)
+  expect(await finalReply($, 'Logout added.')).toBe(SENT_BACK)
+  await begin($, 'm3', 'ok')
+  expect(await finalReply($, 'Sure.')).toBeUndefined()
+})
+
+test('H13: only the whole word FAIL settles a hidden FAIL; "no FAILures" does not', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm1')
+  await built($)
+  await clock.advance(1000)
+  await inspected($, 'Check login', FAILED)
+  expect(await finalReply($, 'Login added, no FAILures seen.')).toBe(SENT_BACK)
 })
