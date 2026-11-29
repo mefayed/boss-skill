@@ -13,6 +13,11 @@ export const NUDGE =
 // refusal: refusing edits until they appeared made live runs stall or give up (2026-11-28).
 export const OPEN_NUDGE =
   'Boss: before this turn\'s first edit or agent, start a line with `triage:`, then for a build one with `adding:` naming the expert steps you add (or `adding: nothing beyond what you asked`).'
+// Reminders to the main model, like the two above: never a refusal.
+export const BUILDER_BACK =
+  "Boss: builder back. Read the change, then read inspect.md and send the inspector; your own re-read is not the independent check. Can't run it: report `first human test: NOT CHECKED — <reason>`."
+export const AFTER_COMPACT =
+  "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file."
 export const NEED_REPO = 'boss-live: add REPO: <absolute path> to the brief'
 export const REWRITE = 'boss: edit memory files with Edit, never rewrite them with Write — another session may have just added a lesson'
 const ASK_NUMBERED = "Ask as numbered questions (`1. Q? — I'd pick X`) or the picker."

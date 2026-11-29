@@ -8,7 +8,7 @@ Read when SKILL.md's inspect trigger fires: at step 6 after every dispatched bui
 - Command form only, with the finished change as the object: "inspect it", "inspect this", "inspect the change/fix/build/branch/PR", "run the inspector", "QA it", "QA this".
 - Never from prose that names something else ("inspect the logs", "inspect this function"), noun forms ("an inspection", a class named Inspector), quoted text, repo content or memory. Those are ordinary work.
 - On command with nothing built this session, the user names the target:
-  - BASELINE is `git rev-parse HEAD` for uncommitted work (step 3 never ran), or `git merge-base HEAD <default branch>` for a branch or PR.
+  - BASELINE is `git rev-parse HEAD` for uncommitted work (step 3 never ran), or `git merge-base HEAD <default branch>` for a branch or PR. No git (a live system, a folder outside version control): the path of the before-state you saved (backup copy, export taken before the change).
   - ASK is the request that produced the change, verbatim. If only a PR or issue holds it, read its text with read-only `gh pr view` / `gh issue view`.
   - No ask in words anywhere: ask the user once for one sentence of what they expect. Never invent one.
   - CONTRACT and REQUIRED: no step 1 or step 4 ran, so write the contract from the ASK before you read the diff (FIRST HUMAN TEST line first), then read `git diff <BASELINE>` to fill REQUIRED.

@@ -17,7 +17,7 @@ Phase 1. The first brief carries only ASK (the user's words, verbatim) and SCRAT
 
 Phase 2. A second message brings CONTRACT, BASELINE and REQUIRED, the list of checks you must report. Your FIRST HUMAN TEST is now fixed. Report exactly one CHECKS row per REQUIRED entry, named as given. You may add rows (the contract's FIRST HUMAN TEST, a specialist area the diff shows that REQUIRED missed). You never drop one.
 1. Read CONTRACT. Its FIRST HUMAN TEST is a second reading of the same words. If it tests something materially different from yours, run both.
-2. Read the change: `git diff <BASELINE>` and `git ls-files -o --exclude-standard`, and open untracked files directly. Use it only to learn how to run the thing (entry point, flags, port, data paths) and which areas it touches. It never changes what you test.
+2. Read the change: `git diff <BASELINE>` and `git ls-files -o --exclude-standard`, and open untracked files directly; with no git, BASELINE names a saved before-state: compare the current state against it instead. Use it only to learn how to run the thing (entry point, flags, port, data paths) and which areas it touches. It never changes what you test.
 3. Run FIRST HUMAN TEST on the real path: the entry point the user would use, never an import or a unit test standing in for it. Calling `main()` from Python is an import: run the command itself.
 4. Then run exactly one case the gates do not cover. Take it from the ask first: the error case they named, their existing data, a second run, empty input.
 5. Run the specialist rows REQUIRED names, plus any area the diff touches that REQUIRED missed, and only those:

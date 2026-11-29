@@ -3270,3 +3270,57 @@ test('C1: a status --json call boss runs ends the job when it shows a finished s
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} result task-s-2 --cwd /s` })
   expect(((await card($))?.alt ?? '').match(/Codex working/g)?.length).toBe(1)
 })
+
+const BUILDER_BACK =
+  "Boss: builder back. Read the change, then read inspect.md and send the inspector; your own re-read is not the independent check. Can't run it: report `first human test: NOT CHECKED — <reason>`."
+const AFTER_COMPACT =
+  "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file."
+const agentBack = ($: Engine) => $.classic.PostToolUse({ tool_name: 'Agent', tool_input: {}, tool_response: {}, tool_use_id: 'x' } as never)
+const systemPrompt = ($: Engine) => $.classic.UserPromptSubmit({ prompt: 'Agent "x" finished', source: 'system' } as never)
+
+test('C1: a builder hands back with no inspector since: the main model is told once, from a foreground result or a background notice', async ($, on) => {
+  const { clock } = boss(on)
+  on('classic.PostToolUse', () => ({}))
+  await built($)
+  expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
+  expect((await agentBack($)).additionalContext ?? []).toEqual([])
+  expect((await systemPrompt($)).additionalContext ?? []).toEqual([])
+
+  await clock.advance(1000)
+  await built($, 'Add logout')
+  expect((await systemPrompt($)).additionalContext).toEqual([BUILDER_BACK])
+  expect((await systemPrompt($)).additionalContext ?? []).toEqual([])
+})
+
+test('C1: no reminder once an inspector was sent after the builder, or in a session that never ran boss', async ($, on) => {
+  const { clock } = boss(on)
+  on('classic.PostToolUse', () => ({}))
+  expect((await agentBack($)).additionalContext ?? []).toEqual([])
+  await built($)
+  await clock.advance(1000)
+  await inspected($, 'Check login', PASSED)
+  expect((await agentBack($)).additionalContext ?? []).toEqual([])
+  expect((await systemPrompt($)).additionalContext ?? []).toEqual([])
+})
+
+test('C2: after a compaction a boss session is told to re-read the boss rules; startup, resume and other sessions are not', async ($, on) => {
+  boss(on)
+  on('classic.SessionStart', () => ({}))
+  expect((await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext ?? []).toEqual([])
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  expect((await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext).toEqual([AFTER_COMPACT])
+  for (const source of ['startup', 'resume'] as const) expect((await $.classic.SessionStart({ source } as never)).additionalContext ?? []).toEqual([])
+})
+
+test('C1: after a reload, a builder that ended before it is never owed; a new one is', async ($, on) => {
+  const { clock } = boss(on)
+  on('classic.PostToolUse', () => ({}))
+  on('session.start', (_, e) => ({ cwd: e.cwd }) as never)
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  await built($)
+  await $.session.start({ cwd: '/repo', surface: 'vscode' } as never)
+  expect((await agentBack($)).additionalContext ?? []).toEqual([])
+  await clock.advance(1000)
+  await built($, 'Add logout')
+  expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
+})

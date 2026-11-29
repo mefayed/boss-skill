@@ -5,7 +5,7 @@ import type { BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLive
 import { outsideRun, readContract, readInspection, readQuestions, readStatus, short } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
 import { bashRule, clean, inRoots, inScratch, scratchRoot, within, type Roots } from './guard'
-import { hasRepo, isLessonFile, NEED_REPO, NUDGE, OPEN_NUDGE, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, withLessons, withoutCode } from './learn'
+import { AFTER_COMPACT, BUILDER_BACK, hasRepo, isLessonFile, NEED_REPO, NUDGE, OPEN_NUDGE, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -290,6 +290,15 @@ function shortModel(model: string | undefined): string {
 }
 
 const isBuilder = (lane: BossLiveLane) => lane === 'builder' || lane === 'builder-deep'
+
+// Builders that handed back with no inspector sent since; each is told once.
+async function builderBack($: $, told: Set<string>): Promise<string[]> {
+  const { agents } = await read($, live)
+  const all = Object.entries(agents)
+  const owed = all.filter(([id, a]) => isBuilder(a.lane) && a.endedAt !== undefined && a.stopped !== true && !told.has(id) && !all.some(([, b]) => b.lane === 'inspector' && b.startedAt >= a.startedAt))
+  owed.forEach(([id]) => told.add(id))
+  return owed.length === 0 ? [] : [BUILDER_BACK]
+}
 
 // The session's scratch root: its scratchpad, else its claude-N TMPDIR (null: neither).
 async function scratchOf($: $): Promise<string | null> {
@@ -753,7 +762,11 @@ async function wake($: $, id: string) {
 }
 
 export const register: Register = on => {
+  // Builders already reminded (or ended before this load); it starts over on each load.
+  const told = new Set<string>()
   on('session.start', async ($, e, next) => {
+    // A builder that ended before this load (a reload or a resumed session) is history, never owed.
+    for (const [id, a] of Object.entries((await read($, live)).agents)) if (isBuilder(a.lane) && a.endedAt !== undefined) told.add(id)
     await $.command.register({
       name: 'boss-live',
       description: 'Show or hide the boss-live card',
@@ -955,10 +968,21 @@ export const register: Register = on => {
 // and to print its opening lines.
   on('classic.UserPromptSubmit', async ($, e, next) => {
     const ran = await next(e)
-    if (e.agent_id !== undefined || (e.source !== undefined && e.source !== 'user' && e.source !== 'sdk')) return ran
-    if (/^\s*\/boss(?![\w-])/.test(e.prompt)) await update($, learn, s => ({ ...s, isBoss: true }))
+    if (e.agent_id !== undefined) return ran
+    const isPerson = e.source === undefined || e.source === 'user' || e.source === 'sdk'
+    // A background builder's notice arrives as a system message: it gets the builder reminder only.
+    if (!isPerson && e.source !== 'system') return ran
+    if (isPerson && /^\s*\/boss(?![\w-])/.test(e.prompt)) await update($, learn, s => ({ ...s, isBoss: true }))
     if (!(await read($, learn)).isBoss) return ran
-    return { ...ran, additionalContext: [...(ran.additionalContext ?? []), NUDGE, OPEN_NUDGE] }
+    const back = await builderBack($, told)
+    return { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...(isPerson ? [NUDGE, OPEN_NUDGE] : []), ...back] }
+  })
+  // A foreground builder's result reaches the main model with this beside it.
+  on('classic.PostToolUse', async ($, e, next) => {
+    const ran = await next(e)
+    if (e.agent_id !== undefined || (e.tool_name !== 'Agent' && e.tool_name !== 'Task') || !(await read($, learn)).isBoss) return ran
+    const back = await builderBack($, told)
+    return back.length === 0 ? ran : { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...back] }
   })
   // A reply that asks in prose, or says it learned with nothing written, goes back once per turn.
   on('classic.Stop', async ($, e, next) => {
@@ -983,7 +1007,9 @@ export const register: Register = on => {
   // Claude Code watches the proven files only from a session start (the one place a hook adds
   // watch paths); its change events then mark the proof stale.
   on('classic.SessionStart', async ($, e, next) => {
-    const started = await next(e)
+    const ran = await next(e)
+    const isReread = e.source === 'compact' && (await read($, learn)).isBoss
+    const started = isReread ? { ...ran, additionalContext: [...(ran.additionalContext ?? []), AFTER_COMPACT] } : ran
     if (proved === null || proved.size === 0) return started
     return { ...started, watchPaths: [...new Set([...(started.watchPaths ?? []), ...proved.keys()])] }
   })
