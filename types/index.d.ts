@@ -9,6 +9,8 @@ export type BossLiveLane =
   // A model run through its own CLI: on this Mac (ollama), or a vendor's (gemini…).
   | 'local'
   | 'outside'
+  // A command boss ran in the background during a run (a dev server, a long test).
+  | 'command'
 
 export type BossLiveJob = {
   lane: BossLiveLane

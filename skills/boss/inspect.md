@@ -69,9 +69,9 @@ Never add a GOAL, a paraphrase, the builder's report, your review notes, your th
 7. Rounds are counted per inspection, whether a subtask's or the final one. Each gets at most two fix rounds (step 5's bounce, then the opus takeover) and three inspector runs. Still FAIL after the takeover: stop and ask the user (Failure handling), with the failing setup, command and output, and what was tried.
 
 ## Report line
-- `first human test (inspector, <model>): PASS — <command> → <key output>`
-- `first human test: NOT CHECKED — <reason>`, then `substitute: <what was run> → <result>` if anything was; `install: <cmd>` only when a missing tool caused it
-- FAIL left open: the command and output, and the rounds tried.
+- `Tried it the way you would: <command> → <key output>` (the inspector passed it)
+- `Not tried the way you'd use it, because <reason>. What I ran instead: <what was run> → <result>`; `install: <cmd>` only when a missing tool caused it
+- `Still failing: <command> → <output>`, and the rounds tried.
 - Security or CVE work: `attack: <command> → refused in this test (seen succeeding before the fix) — candidate fix — needs expert review`; never seen succeeding before → `unproven`, never "fixed".
 
 ## Limits

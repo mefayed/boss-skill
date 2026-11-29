@@ -51,6 +51,7 @@ const ROLE: Record<string, string> = {
   codex: 'Codex',
   local: 'Local model',
   outside: 'Outside model',
+  command: 'Background command',
 }
 const MOOD: Record<string, string> = {
   building: 'Building',
@@ -270,7 +271,7 @@ async function todayLine($: $, now: number): Promise<string | null> {
   const day = (await $.store.get(dayKey(now)).catch(() => undefined)) as Day | undefined
   if (day === undefined || day.runs === 0) return null
   const minutes = Math.round(day.agentMs / 60_000)
-  return `Today ${day.runs} run${day.runs === 1 ? '' : 's'} · ${day.proven} proven${minutes > 0 ? ` · ${minutes}m` : ''}`
+  return `Today ${day.runs} run${day.runs === 1 ? '' : 's'} · ${day.proven} inspector pass${day.proven === 1 ? '' : 'es'}${minutes > 0 ? ` · ${minutes}m` : ''}`
 }
 
 function clock(seconds: number): string {
@@ -311,7 +312,7 @@ async function builderBack($: $, told: Set<string>): Promise<string[]> {
 }
 
 // A final reply, no agent running and nothing asked, after a build with no inspector PASS that does not
-// say NOT CHECKED or FAIL: sent back once per unproven builder, and once per NOT CHECKED or FAIL verdict.
+// say NOT CHECKED, FAIL or not tried: sent back once per unproven builder, and once per NOT CHECKED or FAIL verdict.
 async function unproven($: $, answer: string, asked: boolean, sent: Set<string>): Promise<string | null> {
   const { jobs, proof, agents } = await read($, live)
   // A builder is proven only by a verdict that came after it, never by an inspector merely starting.
@@ -321,13 +322,16 @@ async function unproven($: $, answer: string, asked: boolean, sent: Set<string>)
     .map(([id]) => id)
   // A stored NOT CHECKED or FAIL verdict counts once, keyed by when it came, so later chat turns are never nagged.
   const verdict = proof?.verdict === 'NOT CHECKED' || proof?.verdict === 'FAIL' ? `verdict:${proof.doneAt}` : null
+  // The verdict alone is also settled by its own plain report: a passed test naming what did not run, or a fail left open.
+  if (verdict !== null && (proof?.verdict === 'FAIL' ? /still failing/i : /I didn['’]t check/i).test(answer)) sent.add(verdict)
   const due = [...open, ...(verdict !== null && !sent.has(verdict) ? [verdict] : [])]
-  // A reply that says NOT CHECKED or FAIL settles what is due so far.
-  if (/\bNOT CHECKED\b|\bFAIL\b/.test(answer)) {
+  // A reply that says NOT CHECKED, FAIL or that it was not tried the way the person would settles what is due so far.
+  if (/\bNOT CHECKED\b|\bFAIL\b/.test(answer) || /not tried the way you['’]d use it/i.test(answer)) {
     due.forEach(id => sent.add(id))
     return null
   }
-  if (asked || Object.keys(jobs).length > 0 || QUESTION.test(withoutCode(answer))) return null
+  // A background command is no agent: it never stands in for the inspector.
+  if (asked || Object.values(jobs).some(job => job.lane !== 'command') || QUESTION.test(withoutCode(answer))) return null
   if (due.length === 0) return null
   due.forEach(id => sent.add(id))
   return NO_PASS
@@ -382,16 +386,17 @@ async function addJob($: $, id: string, job: BossLiveJob, goal: string | null = 
   await update($, live, s => {
     // A proof still open means the same run goes on (build, review, then the inspector).
     // So does a start within two minutes of the last finish (a local model, then the builder),
-    // and a builder of this session woken again (boss's bounce).
+    // and a builder of this session woken again (boss's bounce). A background command always joins the last run.
     const isOpen = s.proof !== null && s.proof.verdict === null
     const isWokenBuilder = isBuilder(job.lane) && s.agents[id] !== undefined
-    const resumed = s.run === null && s.finished !== null && (isOpen || isWokenBuilder || job.startedAt - s.finished.endedAt < 120_000) ? s.finished : null
+    const isCommand = job.lane === 'command'
+    const resumed = s.run === null && s.finished !== null && (isOpen || isWokenBuilder || isCommand || job.startedAt - s.finished.endedAt < 120_000) ? s.finished : null
     isNewRun = s.run === null && resumed === null
     const agents = Object.fromEntries([...Object.entries(s.agents).filter(([key]) => key !== id), [id, job]].slice(-50))
     const run = s.run ?? (resumed === null ? null : { startedAt: resumed.startedAt, count: resumed.count })
-    // An agent this run already counted (a resume, the inspector's phase 2) is not one more.
+    // An agent this run already counted (a resume, the inspector's phase 2) is not one more; a command is none.
     const known = s.agents[id]
-    const isCounted = run !== null && known !== undefined && known.startedAt >= run.startedAt
+    const isCounted = isCommand || (run !== null && known !== undefined && known.startedAt >= run.startedAt)
     return {
       ...s,
       finished: s.run === null ? null : s.finished,
@@ -496,7 +501,7 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
       const failedCheck = proof.checks.find(check => check.result === 'FAIL')
       toast =
         proof.verdict === 'PASS'
-          ? `Boss: proven${total > 0 ? ` ${proven}/${total}` : ''}`
+          ? `Boss: inspector says it passed${total > 0 ? ` (${proven}/${total})` : ''}`
           : proof.verdict === 'FAIL'
             ? `Boss: failed${failedCheck === undefined ? '' : ` — ${short(failedCheck.name, 50)}`}`
             : 'Boss: not checked'
@@ -508,7 +513,7 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
     }
     const finished = isDone && s.run !== null ? { startedAt: s.run.startedAt, endedAt: now, count: s.run.count } : s.finished
     const isNewVerdict = proof !== null && proof.verdict !== null && s.proof?.verdict !== proof.verdict
-    day = s.jobs[id] === undefined ? null : { agentMs: now - job.startedAt }
+    day = s.jobs[id] === undefined ? null : { agentMs: job.lane === 'command' ? 0 : now - job.startedAt }
     // The day counts each run once, and its pass once, however often its verdict changes.
     const runKey = s.run?.startedAt ?? s.finished?.startedAt ?? now
     counted = dayRun?.run === runKey ? dayRun : null
@@ -544,6 +549,18 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
   if (day !== null) await addToDay($, now, day).catch(() => undefined)
 }
 
+// A background command joins only a boss run still on the card: running, or finished and not yet replaced by a new ask.
+async function commandJoins($: $): Promise<boolean> {
+  const s = await read($, live)
+  return (await read($, learn)).isBoss && (s.run !== null || s.finished !== null)
+}
+// A task's own notice that it ended names its id: the command it names leaves the card.
+// shortcut: the notice's wording is not typed, so its id is matched as text; the read and the cap still end it.
+async function endNoticed($: $, text: string) {
+  const ids = Object.entries((await read($, live)).jobs).filter(([id, job]) => job.lane === 'command' && text.includes(id.slice(3)))
+  for (const [id] of ids) await endJob($, id)
+}
+
 // While a Codex job the card can ask about is live, its status is checked every 30 s: a check
 // that cannot run leaves the job as it is, and the 45-minute limit still stands.
 function armPoll($: $) {
@@ -568,7 +585,7 @@ async function pollCodex($: $) {
 }
 
 function proofState(proof: BossLiveProof): { icon: string; word: string; color: string } {
-  if (proof.verdict === 'PASS') return { icon: '✓', word: 'passed', color: 'success' }
+  if (proof.verdict === 'PASS') return { icon: '✓', word: 'inspector says it passed', color: 'success' }
   if (proof.verdict === 'FAIL') return { icon: '✗', word: 'failed', color: 'error' }
   if (proof.verdict === 'NOT CHECKED') return { icon: '?', word: 'not checked', color: 'warning' }
   if (proof.builder === 'blocked') return { icon: '✗', word: 'builder stuck', color: 'error' }
@@ -647,8 +664,9 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     if (what !== null) doing.set(e.agentId, { what, at: await $.clock.now() })
   }
 
-  // A background model run ends when boss reads its output (or after boss's 10-minute cap).
-  const looked = e.tool === 'Bash' ? e.command : e.tool === 'Read' ? e.file_path : ''
+  // A background model run or command ends when boss reads its output or stops it (or after boss's 10-minute cap).
+  const looked =
+    e.tool === 'Bash' ? e.command : e.tool === 'Read' ? e.file_path : e.tool === 'GetTask' ? e.taskId : e.tool === 'TaskStop' ? (e.task_id ?? e.shell_id ?? '') : ''
   if (looked !== '') {
     const open = Object.keys((await read($, live)).jobs).filter(id => id.startsWith('bg:') && looked.includes(id.slice(3)))
     for (const id of open) await endJob($, id)
@@ -728,6 +746,7 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
   const started = typeof stdout === 'string' ? /^Codex Task started in the background as ([\w-]+)/im.exec(stdout)?.[1] : undefined
   // Run in the background by Bash, the job is known by its task id until boss reads its output.
   const taskId = (ran.result as { backgroundTaskId?: unknown } | undefined)?.backgroundTaskId
+  const isCodexWaiter = /codex-companion\.mjs/.test(command) || known.some(([id]) => command.includes(id))
   const later = isTask && ran.deny === undefined && typeof taskId === 'string' ? `bg:${taskId}` : started !== undefined && ran.deny === undefined && !known.some(([id]) => id === started) ? started : null
   if (later !== null) {
     // The launch's own job becomes the background one: one job, not two.
@@ -742,6 +761,11 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     }
   } else if (isTask) {
     await endJob($, e.tool_use_id)
+  } else if (e.agentId === undefined && typeof taskId === 'string' && ran.deny === undefined && !isCodexWaiter && (await commandJoins($))) {
+    // Any other command boss sent to the background in a run: on the card, in fixed words, until it ends.
+    // A Codex waiter is not one: its job is on the card already.
+    await addJob($, `bg:${taskId}`, { lane: 'command', phase: 'working', model: 'shell', description: 'Background command', startedAt: await $.clock.now() })
+    $.clock.after(600_000, () => void endJob($, `bg:${taskId}`, '', { timer: true }))
   }
   // A status check boss ran itself (`status <id> --json`) that shows the job over ends it.
   const checked = /\bstatus\b/.test(command) && /\s--json\b/.test(command) ? known.find(([id]) => command.includes(id)) : undefined
@@ -997,6 +1021,7 @@ export const register: Register = on => {
     // Only a person's message counts: an agent-finished notice or a continuation
     // the engine sends must not end the wait or clear the board.
     const MACHINE = ['task-notification', 'auto-continuation', 'observer', 'observer-activity', 'coordinator', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay']
+    if (e.origin.kind === 'task-notification') await endNoticed($, e.text)
     if (MACHINE.includes(e.origin.kind) || e.isMeta === true) return next(e)
     // A plugin's prompt (this card's Go, Go cheaper) did its own bookkeeping.
     if (e.origin.kind === 'plugin') return next(e)
@@ -1013,6 +1038,10 @@ export const register: Register = on => {
       return next(e)
     }
     personSeq = ++seq
+    // A new ask while only background commands are left ends that run: they leave the card with it.
+    const left = await read($, live)
+    const jobs = Object.entries(left.jobs)
+    if (!left.isWaiting && jobs.length > 0 && jobs.every(([, job]) => job.lane === 'command')) for (const [id] of jobs) await endJob($, id)
     const command = e.command
     const words = command === undefined ? /^\s*\/boss(?::boss|:mode)?(?![\w:-])([\s\S]*)$/.exec(e.text)?.[1] : /^boss(?::boss|:mode)?$/.test(command.name) ? command.args : undefined
     let isNewAsk = false
@@ -1064,7 +1093,10 @@ export const register: Register = on => {
     if (e.agent_id !== undefined || e.stop_hook_active || s.blocked || !s.isBoss) return ran
     const hasPicker = await $.tool.list().then(tools => tools.some(t => t.name === 'AskUserQuestion'), () => false)
     const answer = e.last_assistant_message ?? ''
-    const problem = replyProblem(answer, s, hasPicker) ?? (await unproven($, answer, s.asked, sentBack))
+    const reply = replyProblem(answer, s, hasPicker)
+    // Runs even when the reply check wins, so a reply that settles the build still settles it.
+    const owed = await unproven($, answer, s.asked || reply !== null, sentBack)
+    const problem = reply ?? owed
     if (problem === null) return ran
     await update($, learn, now => ({ ...now, blocked: true }))
     return { ...ran, block: problem }
@@ -1257,12 +1289,13 @@ export const register: Register = on => {
             ? 'Failed'
             : 'Done'
 
-    // The team of this run: who is working now, and who already finished.
+    // The team of this run: who is working now, and who already finished. A command shows only
+    // while it runs: one ended by the cap may still run, so it is never "done".
     const since = s.run?.startedAt ?? s.finished?.startedAt ?? Number.POSITIVE_INFINITY
     const running = new Set(Object.keys(s.jobs))
     const team = [
       ...Object.entries(s.jobs),
-      ...Object.entries(s.agents).filter(([id, job]) => !running.has(id) && job.startedAt >= since),
+      ...Object.entries(s.agents).filter(([id, job]) => !running.has(id) && job.startedAt >= since && job.lane !== 'command'),
     ].sort(([, a], [, b]) => a.startedAt - b.startedAt)
     const frame = Math.floor(now / 1000)
     const runStart = s.run?.startedAt ?? (isBetween ? s.finished?.startedAt : undefined)
@@ -1270,7 +1303,7 @@ export const register: Register = on => {
 
     // What's happening, in plain words. The task: the person's /boss words, else the brief's GOAL,
     // else the first agent's own words.
-    const firstWords = team[0]?.[1].description.split(/(?<=[.!?])\s/)[0]
+    const firstWords = team.find(([, job]) => job.lane !== 'command')?.[1].description.split(/(?<=[.!?])\s/)[0]
     const task = said ?? s.task ?? (firstWords === undefined || firstWords.trim() === '' ? null : short(firstWords, 200))
     // Right now: the latest thing any working agent did; the run's state when none works.
     const acts = jobs.length === 0 ? [] : Object.entries(s.jobs).map(([id, job]) => {
@@ -1282,7 +1315,9 @@ export const register: Register = on => {
           ? `Inspector trying your test${fresh?.counts === undefined ? '' : ` · ${fresh.counts}`}`
           : job.lane === 'codex' || job.lane === 'local' || job.lane === 'outside'
             ? `${role} thinking`
-            : null
+            : job.lane === 'command'
+              ? `${role} running`
+              : null
       return { text: what ?? (jobs.length > 1 ? `${role}: ` : '') + (fresh?.what ?? 'Getting started'), at: fresh?.at ?? job.startedAt }
     }).sort((a, b) => b.at - a.at)
     const verdict = proof?.verdict ?? null
@@ -1295,8 +1330,8 @@ export const register: Register = on => {
           ? 'Boss is looking over the work'
           : verdict === 'PASS'
             ? isProofStale
-              ? 'Finished: a proven file changed since'
-              : 'Finished: your test passed'
+              ? 'Finished: a checked file changed since'
+              : 'Finished: inspector says your test passed'
             : verdict === 'FAIL'
               ? 'Stopped: your test failed'
               : verdict === 'NOT CHECKED'
@@ -1307,15 +1342,19 @@ export const register: Register = on => {
     if (shown === null || (shown.text !== candidate && (acts.length === 0 || isAskChange || now - shown.at >= HOLD_MS))) shown = { text: candidate, at: now }
     const rightNow = shown.text
     // Plan › Build › Check › Done: steps the run passed are done, or skipped if no agent did them.
-    const reached = new Set(team.map(([, job]) => stepOf(job)))
+    // A background command reaches no step; alone, it holds the run at Check.
+    const reached = new Set(team.filter(([, job]) => job.lane !== 'command').map(([, job]) => stepOf(job)))
+    const agentSteps = jobs.filter(job => job.lane !== 'command').map(stepOf)
     const current =
-      jobs.length > 0
-        ? Math.max(...jobs.map(stepOf))
-        : verdict !== null && !isBetween
-          ? 3
-          : team.length > 0
-            ? Math.max(...reached)
-            : 0
+      agentSteps.length > 0
+        ? Math.max(...agentSteps)
+        : jobs.length > 0
+          ? 2
+          : verdict !== null && !isBetween
+            ? 3
+            : reached.size > 0
+              ? Math.max(...reached)
+              : 0
     const steps = STEPS.map((label, k) => ({
       label,
       state: k === current ? ('current' as const) : k > current ? ('next' as const) : reached.has(k) ? ('done' as const) : ('skipped' as const),
@@ -1325,6 +1364,8 @@ export const register: Register = on => {
 
     const proven = proof === null ? 0 : proof.checks.filter(check => check.result === 'PASS').length
     const total = proof?.checks.length ?? 0
+    // The inspector's word until boss reconciles it, so never "proven".
+    const passedCount = `inspector passed ${proven} of ${total}`
     const failed = proof?.verdict === 'FAIL' ? proof.checks.filter(check => check.result === 'FAIL') : []
     const usage = await $.session.usage().catch(() => null)
     const limitNow = usage?.rateLimits.find(l => l.kind === 'five_hour') ?? usage?.rateLimits.find(l => l.kind === 'seven_day') ?? usage?.rateLimits[0]
@@ -1403,7 +1444,7 @@ export const register: Register = on => {
           ? `${asked} question${asked === 1 ? '' : 's'} in ${where}`
           : `${asked} question${asked === 1 ? ' is' : 's are'} waiting for you in ${where}`
         : kind === 'done'
-          ? 'Proven by your test'
+          ? 'Inspector says it passed'
           : kind === 'failed' && failed[0] !== undefined
             ? `“${short(failed[0].name, 50)}” did not pass`
             : rightNow
@@ -1456,7 +1497,7 @@ export const register: Register = on => {
     // Compact: one quiet line on every surface, the buttons at its right end. The dot takes
     // the stage's colour, grey when finished unproven; a line too long loses its end first.
     if (isCompact) {
-      const proofWord = proof === null || total === 0 ? null : isStale ? 'Re-check needed' : `${proven} of ${total} proven`
+      const proofWord = proof === null || total === 0 ? null : isStale ? 'Re-check needed' : passedCount
       const rest = [team.length > 0 || s.isWaiting ? short(headline(true), 60) : null, proofWord, clockText].filter(part => part !== null)
       return (
         <Box gap={1}>
@@ -1494,7 +1535,7 @@ export const register: Register = on => {
       const WORD: Record<ProofKind, string> = {
         pending: 'not proven yet',
         built: 'proving',
-        pass: 'proven',
+        pass: 'inspector says it passed',
         fail: 'failed',
         unchecked: 'not checked',
         stuck: 'builder stuck',
@@ -1521,7 +1562,7 @@ export const register: Register = on => {
         : proofKind === 'fail' && failedAt >= 0
           ? `Check ${failedAt + 1} of ${total} failed`
           : total > 0 && ['pending', 'built', 'pass'].includes(proofKind)
-            ? `${proven} of ${total} proven`
+            ? passedCount
             : WORD[proofKind]
       if (stage === null || stage.mood !== mood) stage = { mood, at: now }
       const card: CardModel = {
@@ -1572,7 +1613,7 @@ export const register: Register = on => {
         subline,
         teamText,
         testText === null ? '' : `Your test: ${testText}, ${proofWord}`,
-        total > 0 ? `${proven} of ${total} proven${isProofStale && proof?.verdict === 'PASS' ? ' before the change' : ''}` : '',
+        total > 0 ? `${passedCount}${isProofStale && proof?.verdict === 'PASS' ? ' before the change' : ''}` : '',
         team.length === 0 || task === null ? '' : `Task: ${task}`,
         team.length === 0 ? '' : `Now: ${rightNow}`,
         team.length === 0 ? '' : `Steps: ${stepsText}`,
@@ -1666,7 +1707,7 @@ export const register: Register = on => {
                 {check.result === null ? '▱' : '▰'}
               </Text>
             ))}
-            <Text dimColor>{` ${proven} of ${total} proven${isStale ? ' before the change' : ''}`}</Text>
+            <Text dimColor>{` ${passedCount}${isStale ? ' before the change' : ''}`}</Text>
           </Text>
         )}
         {terminalStats !== null && <Text dimColor>{terminalStats}</Text>}

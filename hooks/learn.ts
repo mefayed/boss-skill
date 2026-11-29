@@ -15,12 +15,12 @@ export const OPEN_NUDGE =
   'Boss: before this turn\'s first edit or agent, start a line with exactly `triage: dispatch`, `triage: inline` or `triage: errand`. Dispatch and errand mean an agent does that work, never you; a live write is never inline. For a build, add a line with `adding:` naming the expert steps you add (or `adding: nothing beyond what you asked`).'
 // Reminders to the main model, like the two above: never a refusal.
 export const BUILDER_BACK =
-  "Boss: builder back. Read the full change; your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Then send the inspector with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; only after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE and REQUIRED (inspect.md). The report says `first human test:` PASS or `NOT CHECKED — <reason>`."
+  "Boss: builder back. Read the full change; your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Then send the inspector with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; only after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE and REQUIRED (inspect.md). The report says in plain words whether it was tried the way the person would, and if not, why and what ran instead."
 export const AFTER_COMPACT =
   "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file. A build not yet inspected: read inspect.md before the inspector."
 // A final reply sent back once (a reminder, never a refusal): the build has no inspector PASS and the reply hides it.
 export const NO_PASS =
-  "Boss: a builder's change has no inspector PASS and this reply does not say so. Send the inspector (inspect.md), or add `first human test: NOT CHECKED — <reason>` and name what you ran as `substitute:`."
+  "Boss: a builder's change has no inspector PASS and this reply does not say so. Send the inspector (inspect.md), or say what happened in plain words: `Not tried the way you'd use it, because <reason>. What I ran instead: <check> → <result>`, `Still failing: <what> → <result>`, or, if the inspector's own test passed and another check did not run, `I didn't check <X> because <Y>` for what did not run."
 export const NEED_REPO = 'boss-live: add REPO: <absolute path> to the brief'
 export const INSPECTOR_BRIEF =
   "boss-live: inspector brief needs REPO: <absolute path> and ASK: (the person's messages, verbatim, from the run file), plus SCRATCH: and the READ-ONLY line, nothing else; CONTRACT, BASELINE and REQUIRED go in the second message (inspect.md)"

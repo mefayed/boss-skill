@@ -273,7 +273,7 @@ If OpenAI's Codex plugin is installed, boss can use Codex as an implementer (bri
 
 - **Name a model to route it**: "debate with astra", "consult sol", "delegate to terra".
 - **No hardcoded model list.** boss looks the name up in the live Codex catalog at dispatch time, so a new model works the day it ships. A bare name ("sol") picks the newest version; add a version ("sol 6") to pin one. A version the catalog lacks gets a suggestion to update the Codex CLI.
-- **MCP checked first.** Codex's read-only sandbox covers its shell, not its own MCP servers. Before the first read-only call, boss checks `codex mcp list` and asks you about any server that can act outside the sandbox.
+- **MCP checked first.** Codex's read-only sandbox covers its shell, not its own MCP servers. Before every new Codex round (a whole review, debate or challenge, not each lap), boss asks you first: which model, that it uses your OpenAI credits, and any server that can act outside the sandbox.
 - **Timeouts stay timeouts**, and outside challenge mode Codex runs once in the background, alongside the Claude advisors, never inside a fix-review-refix loop.
 
 Not installed? Install the Codex CLI from its own instructions (github.com/openai/codex), run `codex` once to log in, then:
