@@ -80,6 +80,29 @@ test('a prompt that starts with /boss turns the nudge on, and the card command d
   expect((await $.classic.UserPromptSubmit({ prompt: 'thanks' })).additionalContext).toEqual([NUDGE, OPEN_NUDGE])
 })
 
+// Replays a real run: errands back, two pickers answered, then the build with no opening lines.
+test('S1: a picker answered in a boss session brings back the opening lines; other tools and sessions do not', async ($, on) => {
+  world(on)
+  on('classic.PostToolUse', () => ({}))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  const after = (tool_name: string, agent_id?: string) =>
+    $.classic.PostToolUse({ tool_name, tool_input: {}, tool_response: {}, tool_use_id: 'p', ...(agent_id === undefined ? {} : { agent_id }) } as never)
+  expect((await after('AskUserQuestion')).additionalContext ?? []).toEqual([])
+
+  expect((await $.classic.UserPromptSubmit({ prompt: '/boss:boss check which packages need an update' })).additionalContext).toEqual([NUDGE, OPEN_NUDGE])
+  for (const n of [1, 2, 3]) {
+    const { agentId } = await spawn($, 'boss:errand', 'REPO: /work/r\nlook up', `errand ${n}`)
+    await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: `e${n}`, agentId, reason: 'answer' })
+  }
+  expect((await $.classic.UserPromptSubmit({ prompt: 'Agent "errand 1" finished', source: 'system' } as never)).additionalContext ?? []).toEqual([])
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [] } as never)
+  expect((await after('AskUserQuestion')).additionalContext).toEqual([OPEN_NUDGE])
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [] } as never)
+  expect((await after('AskUserQuestion')).additionalContext).toEqual([OPEN_NUDGE])
+  expect((await after('Bash')).additionalContext ?? []).toEqual([])
+  expect((await after('AskUserQuestion', 'errand 1-id')).additionalContext ?? []).toEqual([])
+})
+
 const CLAUDE_MD = `# My rules
 - when anything: not a boss lesson
 ## Boss lessons

@@ -106,6 +106,9 @@ async function card($: Engine, surface: 'desktop' | 'vscode' = 'vscode') {
   return svg === undefined ? null : (svg.props as { alt: string; source: string; height?: number })
 }
 
+// How many Codex jobs the alt counts, in the given states: "2 Codex working, 1 Codex done".
+const codex = (alt: string | undefined, state = 'working|done') =>
+  [...(alt ?? '').matchAll(new RegExp(`(\\d+) Codex (?:${state})\\b`, 'g'))].reduce((sum, m) => sum + Number(m[1]), 0)
 // What the picture draws: its markup after the style rules.
 const drawing = (svg: string | undefined) => (svg ?? '').slice((svg ?? '').indexOf('</style>'))
 // The card's one colour, as its root names it, and the parts drawn in it.
@@ -129,7 +132,7 @@ test('the band shows only while boss works', async ($, on) => {
   expect((await band($)).slice(0, 4)).toEqual([' BOSS ', 'Building', '0:00', '⠋ Builder sonnet'])
   for (const surface of ['desktop', 'vscode'] as const) {
     const drawn = await card($, surface)
-    expect(drawn?.alt).toBe('Boss: Building. Builder working. Task: Fix the parser. Now: Getting started. Steps: Plan skipped, Build now, Check next, Done next')
+    expect(drawn?.alt).toBe('Boss: Building. 1 builder working. Task: Fix the parser. Now: Getting started. Steps: Plan skipped, Build now, Check next, Done next')
     // One loop: the light on the current step.
     expect(drawn?.source.match(/infinite/g)?.length).toBe(1)
     expect(drawn?.source.match(/class="sheen"/g)?.length).toBe(1)
@@ -654,7 +657,7 @@ test('local and outside model runs show on the card, and only real runs count', 
   expect(await band($)).toEqual([])
 
   await $.tool.call({ tool: 'Bash', command: 'ollama run qwen3:8b < brief.md > out.txt 2>&1 &' })
-  expect((await card($))?.alt).toContain('Local model working')
+  expect((await card($))?.alt).toContain('1 local model working')
   await $.tool.call({ tool: 'Read', file_path: '/tmp/tasks/bk42.output' })
   expect(await card($)).toBeNull()
 })
@@ -677,8 +680,8 @@ test('a local model just before the builder stays in the same run', async ($, on
   await $.tool.call({ tool: 'Bash', command: 'ollama run llama3.2:3b < plan.txt' })
   await spawn($, 'boss:builder', 'Build CLI', 'haiku')
   const alt = (await card($))?.alt ?? ''
-  expect(alt).toContain('Local model done')
-  expect(alt).toContain('Builder working')
+  expect(alt).toContain('1 local model done')
+  expect(alt).toContain('1 builder working')
 })
 
 test('your limit and the context stay off the card; the terminal band keeps them', async ($, on) => {
@@ -792,8 +795,8 @@ test('an agent-finished notice does not clear the board', async ($, on) => {
   await $.prompt.submit({ text: 'Agent "Add login" finished', wait: false, origin: { kind: 'task-notification' } })
   await spawn($, 'boss:inspector', 'Check', 'sonnet', 'ASK: x')
   const alt = (await card($))?.alt ?? ''
-  expect(alt).toContain('Builder done')
-  expect(alt).toContain('Inspector working')
+  expect(alt).toContain('1 builder done')
+  expect(alt).toContain('1 inspector working')
   expect(alt).toContain('0 of 2 proven')
 })
 
@@ -1883,10 +1886,11 @@ test('A1: a run boss checks itself settles as not checked when its turn ends; a 
   await begin($, 'm2', '<task-notification>Agent "Add login" finished</task-notification>')
   const i = await spawn($, 'boss:inspector', 'Check login', 'sonnet', 'ASK: x')
   drawn = await card($)
-  expect(drawn?.alt).toContain('Builder done')
-  expect(drawn?.alt).toContain('Inspector working')
+  expect(drawn?.alt).toContain('1 builder done')
+  expect(drawn?.alt).toContain('1 inspector working')
   expect(drawn?.alt).toContain('Task: add a login page')
   await $.turn.complete(done(PASSED, i))
+  await finish($, 'm2', 'Login is proven.')
   expect((await card($))?.alt).toContain('2 agents')
   expect(toasts).toEqual(['Boss: proven 2/2'])
 })
@@ -1911,7 +1915,7 @@ test('A2: an aborted builder is stopped and stuck, never proving or ticked, unti
   expect(lines).not.toContain('built, being proven')
   expect(lines).toContain('✗ Builder sonnet')
   let drawn = await card($)
-  expect(drawn?.alt).toContain('Builder stopped')
+  expect(drawn?.alt).toContain('1 builder stopped')
   expect(drawn?.alt).not.toContain('proving')
   expect(drawn?.source).toContain('>✗ Builder stopped<')
   expect(drawn?.source).not.toContain('✓')
@@ -1921,7 +1925,7 @@ test('A2: an aborted builder is stopped and stuck, never proving or ticked, unti
   await resume($, 'boss:builder', 'Add login', 'Try again.')
   await $.turn.start({ text: 'Try again.', turnId: 'r1', agentId: b })
   drawn = await card($)
-  expect(drawn?.alt).toContain('Builder working')
+  expect(drawn?.alt).toContain('1 builder working')
   expect(drawn?.alt).not.toContain('stopped')
   await $.turn.complete(done('STATUS: DONE', b))
   lines = await band($)
@@ -1935,6 +1939,12 @@ test('A3: a message typed while the turn runs keeps the proven board and the tas
   await built($)
   await inspected($, 'Check login', PASSED)
   await typed($, 'also add logout', 'm1')
+  // Boss still works in this turn: reviewing, not Done, the board and task kept.
+  const during = await card($)
+  expect(during?.alt).toContain('Boss: Reviewing the work')
+  expect(during?.alt).toContain('2 of 2 proven')
+  expect(during?.alt).toContain('Task: add a login page')
+  await finish($, 'm1', 'Login is proven.')
   const alt = (await card($))?.alt ?? 'NO CARD'
   expect(alt).toContain('Boss: Done')
   expect(alt).toContain('2 of 2 proven')
@@ -2003,7 +2013,7 @@ test('O10: Go keeps the proof, the task and the team', async ($, on) => {
   const alt = (await card($))?.alt ?? 'NO CARD'
   expect(alt).not.toContain('Your turn')
   expect(alt).toContain('Task: add a login page')
-  expect(alt).toContain('Builder done')
+  expect(alt).toContain('1 builder done')
   expect(alt).toContain('0 of 2 proven')
 })
 
@@ -2017,6 +2027,7 @@ test('B1: an inspector woken for its second phase counts once', async ($, on) =>
   await resume($, 'boss:inspector', 'Check login', 'CONTRACT: ...')
   await $.turn.start({ text: 'phase 2', turnId: 'p2', agentId: i })
   await $.turn.complete(done(PASSED, i))
+  await finish($, 'm1', 'Login is proven.')
   const alt = (await card($))?.alt ?? ''
   expect(alt).toContain('2 agents')
   expect(alt).not.toContain('3 agents')
@@ -2064,8 +2075,8 @@ test('B3: a builder woken minutes after the pass carries on the same run, its ta
   await $.turn.start({ text: 'one more fix', turnId: 'r1', agentId: b })
   const alt = (await card($))?.alt ?? ''
   expect(alt).toContain('Task: add a login page')
-  expect(alt).toContain('Inspector done')
-  expect(alt).toContain('Builder working')
+  expect(alt).toContain('1 inspector done')
+  expect(alt).toContain('1 builder working')
 })
 
 test('B5: a harvested Codex job is not finished again by its 45-minute limit', async ($, on) => {
@@ -2152,7 +2163,7 @@ test('D1: a Codex task sent to the background is one job', async ($, on) => {
   }))
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} task --cwd /s "review" --background`, tool_use_id: 'tu1' } as never)
   const alt = (await card($))?.alt ?? ''
-  expect(alt.match(/Codex (working|done)/g)?.length).toBe(1)
+  expect(codex(alt)).toBe(1)
   await clock.advance(5 * 60_000)
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} result task-abc-1 --cwd /s` })
   expect(toasts).toEqual(['Boss finished: 1 agent, 5:00'])
@@ -2166,7 +2177,7 @@ test('D2: adversarial-review is a Codex job, and it does not end the oldest one;
   })
   await $.tool.call({ tool: 'Bash', command: 'node $C task --cwd /s "design" --background' })
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} adversarial-review --base main --cwd /s` })
-  expect(during.match(/Codex working/g)?.length).toBe(2)
+  expect(codex(during, 'working')).toBe(2)
   expect((await card($))?.alt).toContain('Codex working')
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} result task-old-1 --cwd /s` })
   expect(await card($)).toBeNull()
@@ -2229,6 +2240,7 @@ test('F4: a failed or unchecked verdict reads the same in the picture, its alt a
   await typed($, 'next')
   await built($, 'Add login 2')
   await inspected($, 'Check login 2', UNCHECKED)
+  await finish($, 'm1', 'Not checked.')
   expect((await card($))?.alt).toContain('Steps: Plan skipped, Build done, Check open, Done now')
   await typed($, 'next')
   const b = await spawn($, 'boss:builder', 'Add login 3', 'sonnet', BRIEF)
@@ -2439,7 +2451,7 @@ test('reload: a background outside run gets its 10 minutes again', async ($, on)
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   await $.tool.call({ tool: 'Bash', command: 'ollama run qwen3:8b < brief.md > out.txt 2>&1 &' })
   await $.session.start({ cwd: '/repo', surface: 'vscode' } as never)
-  expect((await card($))?.alt).toContain('Local model working')
+  expect((await card($))?.alt).toContain('1 local model working')
   await clock.advance(10 * 60_000)
   expect(await card($)).toBeNull()
 })
@@ -2485,7 +2497,7 @@ test('flow 2: boss checks the work itself, then Esc', async ($, on) => {
   const drawn = await card($)
   expect(drawn?.alt).not.toContain('Reviewing the work')
   expect(drawn?.alt).toContain('not checked')
-  expect(drawn?.alt).toContain('Inspector stopped')
+  expect(drawn?.alt).toContain('1 inspector stopped')
   expect(toasts).toEqual(['Boss: stopped'])
 })
 
@@ -2501,7 +2513,7 @@ test('flow 3: an aborted builder, then a retry by a new builder', async ($, on) 
   await finish($, 'm1', 'Done.')
   const drawn = await card($)
   expect(tone(drawn?.source)).toBe('done')
-  expect(drawn?.alt).toContain('Builder stopped. Builder done. Inspector done')
+  expect(drawn?.alt).toContain('1 builder stopped, 1 builder done, 1 inspector done')
 })
 
 test('flow 4: a Codex job in the background, its harvest, then its 45-minute limit', async ($, on) => {
@@ -2510,7 +2522,7 @@ test('flow 4: a Codex job in the background, its harvest, then its 45-minute lim
   }))
   await begin($, 'm1', '/boss second opinion on the diff')
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} task --cwd /s "review" --background`, tool_use_id: 'tu4' } as never)
-  expect(((await card($))?.alt ?? '').match(/Codex (working|done)/g)?.length).toBe(1)
+  expect(codex((await card($))?.alt)).toBe(1)
   await finish($, 'm1', 'Codex is reviewing; I will read it when it is done.')
   expect((await card($))?.alt).toContain('Codex working')
   await clock.advance(5 * 60_000)
@@ -2518,6 +2530,9 @@ test('flow 4: a Codex job in the background, its harvest, then its 45-minute lim
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} result task-f-4 --cwd /s` })
   expect(await card($)).toBeNull()
   await clock.advance(45 * 60_000)
+  // Boss reads the review in this turn: the finished toast waits for the turn to end.
+  expect(toasts).toEqual([])
+  await finish($, 'm2', 'Codex found nothing new.')
   expect(toasts).toEqual(['Boss finished: 1 agent, 5:00'])
 })
 
@@ -3244,11 +3259,11 @@ test('C1: failed, cancelled, unknown and "No job found" each end the job; a laun
   await $.tool.call({ tool: 'Bash', command: 'node $C task --cwd /s "novar" --background' })
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} task "nocwd" --background` })
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} task --cwd "$DIR" "cwdvar" --background` })
-  expect(((await card($))?.alt ?? '').match(/Codex working/g)?.length).toBe(8)
+  expect(codex((await card($))?.alt, 'working')).toBe(8)
   await clock.advance(30_000)
   expect(asked.map(argv => argv[3]).sort()).toEqual(['cancelled', 'completed', 'failed', 'gone', 'unknown'])
   expect(asked.find(argv => argv[3] === 'completed')?.slice(0, 2)).toEqual(['node', '/x/codex-companion.mjs'])
-  expect(((await card($))?.alt ?? '').match(/Codex working/g)?.length).toBe(3)
+  expect(codex((await card($))?.alt, 'working')).toBe(3)
 })
 
 test('C1: a status --json call boss runs ends the job when it shows a finished status', async ($, on) => {
@@ -3263,16 +3278,16 @@ test('C1: a status --json call boss runs ends the job when it shows a finished s
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} task --cwd /s "task-s-1" --background` })
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} task --cwd /s "task-s-2" --background` })
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} status task-s-1 --cwd /s --json` })
-  expect(((await card($))?.alt ?? '').match(/Codex working/g)?.length).toBe(2)
+  expect(codex((await card($))?.alt, 'working')).toBe(2)
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} status task-s-2 --cwd /s --json` })
-  expect(((await card($))?.alt ?? '').match(/Codex working/g)?.length).toBe(1)
+  expect(codex((await card($))?.alt, 'working')).toBe(1)
   // Harvesting the job the check already ended leaves the other one on the card.
   await $.tool.call({ tool: 'Bash', command: `${COMPANION} result task-s-2 --cwd /s` })
-  expect(((await card($))?.alt ?? '').match(/Codex working/g)?.length).toBe(1)
+  expect(codex((await card($))?.alt, 'working')).toBe(1)
 })
 
 const BUILDER_BACK =
-  "Boss: builder back. Read the full change; your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Then send the inspector in the foreground with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE and REQUIRED (inspect.md). The report says `first human test:` PASS or `NOT CHECKED — <reason>`."
+  "Boss: builder back. Read the full change; your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Then send the inspector with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; only after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE and REQUIRED (inspect.md). The report says `first human test:` PASS or `NOT CHECKED — <reason>`."
 const AFTER_COMPACT =
   "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file. A build not yet inspected: read inspect.md before the inspector."
 const agentBack = ($: Engine) => $.classic.PostToolUse({ tool_name: 'Agent', tool_input: {}, tool_response: {}, tool_use_id: 'x' } as never)
@@ -3335,27 +3350,6 @@ test('C1: a hand-back notice that beats the builder ending still gets the remind
   const bash = () => $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {}, tool_use_id: 'y' } as never)
   expect((await bash()).additionalContext).toEqual([BUILDER_BACK])
   expect((await bash()).additionalContext ?? []).toEqual([])
-})
-
-// The inspector runs in the foreground: its first human test comes back before the second message.
-test('H11: an inspector asked for in the background is started in the foreground; a resume and other lanes keep theirs', async ($, on) => {
-  mock.clock(on)
-  on('tool.call', () => ({ result: {} }))
-  on('turn.complete', (_, e) => ({ text: e.answer }))
-  // What reaches the engine, by tool call: a spawn's `t-`, a resume's `r-`.
-  const asked: Record<string, boolean> = {}
-  on('agent.spawn', (_, e) => {
-    asked[e.tool_use_id] = e.background
-    return { model: 'claude-sonnet-4-5', agentId: `${e.description}-id` }
-  })
-  expect((await $.agent.spawn({
-    tool_use_id: 't-Check login', prompt: 'REPO: /repo\nASK: x', description: 'Check login', subagentType: 'boss:inspector',
-    provider: { plugin: 'boss', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
-  })).agentId).toBe('Check login-id')
-  await spawn($, 'inspector', 'Test the fix', 'sonnet')
-  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
-  await resume($, 'boss:inspector', 'Check login', 'CONTRACT: login works')
-  expect(asked).toEqual({ 't-Check login': false, 't-Test the fix': false, 't-Add login': true, 'r-Check login': true })
 })
 
 const INSPECTOR_BRIEF =
@@ -3520,4 +3514,83 @@ test('H13: only the whole word FAIL settles a hidden FAIL; "no FAILures" does no
   await clock.advance(1000)
   await inspected($, 'Check login', FAILED)
   expect(await finalReply($, 'Login added, no FAILures seen.')).toBe(SENT_BACK)
+})
+
+// --- Replays of a real six-repo run (stand-in words): 3 errands, 2 pickers, 6 builders, 2 inspectors. ---
+const SIX = 'check whether we need to update the npm and NuGet packages in all six repos, including the database driver, fix every known vulnerability, bump the app versions, and open one pull request per repo into develop when the checks pass'
+// Three errands come back, then six builders run, one GOAL each.
+async function sixRepos($: Engine, clock: { advance: (ms: number) => Promise<void> }) {
+  // As the engine raises a slash command: its line, and the command it runs.
+  await $.prompt.submit({ text: `/boss:boss ${SIX}`, command: { name: 'boss:boss', args: SIX }, wait: false, origin: { kind: 'composer' } })
+  await begin($, 'm1', `/boss:boss ${SIX}`)
+  const errands = [await spawn($, 'boss:errand', 'Repo 1 package check'), await spawn($, 'boss:errand', 'Repo 2 package check'), await spawn($, 'boss:errand', 'Repo 3 package check')]
+  await finish($, 'm1', 'Three checks are running.')
+  await clock.advance(90_000)
+  for (const id of errands) await $.turn.complete(done('outdated: 4 packages', id))
+  await begin($, 'm2', '<task-notification>Agent finished</task-notification>')
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Which updates now?' }] } as never)
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Bump the app versions?' }] } as never)
+  const builders: string[] = []
+  for (const n of [1, 2, 3, 4, 5, 6]) builders.push(await spawn($, 'boss:builder', `Repo ${n} upgrade`, 'sonnet', BRIEF.replace('GOAL: add a login page', `GOAL: Upgrade the driver and graphics library in repo ${n}`)))
+  await finish($, 'm2', 'Six upgrades are running.')
+  await clock.advance(20 * 60_000)
+  for (const id of builders) await $.turn.complete(done('STATUS: DONE', id))
+}
+
+test('S3: the card counts the team by role and names the task in the words the person typed after /boss', async ($, on) => {
+  const { clock } = session(on)
+  await sixRepos($, clock)
+  await begin($, 'm3', '<task-notification>Agent finished</task-notification>')
+  const i = await spawn($, 'boss:inspector', 'Check the upgrades', 'sonnet', 'SCRATCH: /s')
+  const drawn = await card($)
+  expect(drawn?.alt).toContain('. 3 researchers done, 6 builders done, 1 inspector working. ')
+  expect(drawn?.alt).toContain('Task: check whether we need to update the npm and NuGet packages in all six repos, including the database driver, fix every known vulnerability, bump the app versions, and open one pull request per repo in…. ')
+  expect(drawn?.alt).not.toContain('Upgrade the driver')
+  expect(drawing(drawn?.source)).toContain('>check whether we need to update')
+  expect(drawing(drawn?.source)).not.toContain('Upgrade the driver')
+  expect((await band($)).some(line => line.includes('check whether we need to update the npm and NuGet packages in all six repos, including th…'))).toBe(true)
+
+  // A new ask that is not a /boss prompt: the task is the brief's GOAL again.
+  await $.turn.complete(done(PASSED, i))
+  await finish($, 'm3', 'All six are upgraded and checked.')
+  await typed($, 'now add a login page too')
+  await begin($, 'm4', 'now add a login page too')
+  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  expect((await card($))?.alt).toContain('Task: add a login page')
+})
+
+// Phase 1 brings the test back; phase 2, sent on, brings the verdict.
+async function twoPhases($: Engine, clock: { advance: (ms: number) => Promise<void> }, description: string, ms: [number, number], main: [string, string]) {
+  await begin($, main[0], '<task-notification>Agent finished</task-notification>')
+  const id = await spawn($, 'boss:inspector', description, 'sonnet', 'SCRATCH: /s')
+  await finish($, main[0], 'The check is running.')
+  await clock.advance(ms[0])
+  await $.turn.complete(done('FIRST HUMAN TEST: open each app and sign in', id))
+  await begin($, main[1], '<task-notification>Agent finished</task-notification>')
+  await resume($, 'boss:inspector', description, 'CONTRACT: each app signs in')
+  await $.turn.start({ text: 'CONTRACT: each app signs in', turnId: `p2-${id}`, agentId: id })
+  await finish($, main[1], 'The check has its plan.')
+  await clock.advance(ms[1])
+  await $.turn.complete(done(UNCHECKED, id))
+}
+
+test('S2: while boss works on after the last inspector, the card is reviewing and the finished toast waits for its turn to end', async ($, on) => {
+  const { toasts, clock } = session(on)
+  await sixRepos($, clock)
+  await twoPhases($, clock, 'Check the backends', [60_000, 14 * 60_000], ['m3', 'm4'])
+  await twoPhases($, clock, 'Check the frontends', [25_000, 13 * 60_000 + 30_000], ['m5', 'm6'])
+  // The last hand-back wakes boss, which pushes the branches and opens the pull requests.
+  await begin($, 'm7', '<task-notification>Agent finished</task-notification>')
+  await $.tool.call({ tool: 'Bash', command: 'git push -u origin chore/deps' })
+  let drawn = await card($)
+  expect(drawn?.alt).toContain('Boss: Reviewing the work. ')
+  expect(drawn?.alt).not.toContain('Boss: Done')
+  expect(drawn?.alt).not.toContain('Done now')
+  expect(toasts).toEqual(['Boss: not checked'])
+
+  await finish($, 'm7', 'All six pull requests are open. first human test: NOT CHECKED — no test login.')
+  drawn = await card($)
+  expect(drawn?.alt).toContain('Boss: Done. ')
+  expect(drawn?.alt).toContain('not checked')
+  expect(toasts).toEqual(['Boss: not checked', 'Boss finished: 11 agents, 50:25'])
 })

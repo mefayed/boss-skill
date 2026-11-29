@@ -155,6 +155,12 @@ let asked: { text: string; shows?: Promise<boolean> } | null = null
 let hidden: { secrets: Map<string, string>; turns: number } | null = null
 const JUDGE = 'Read the message a person typed. Answer SHOW only if it clearly asks to see the value of a secret of the kind named, else HIDE. One word.'
 const REVEAL = /^\s*(?:show(?: me)?(?: it| them| the \w+(?: \w+)?)?|unhide(?: it| them)?)[\s.!]*$/i
+// The person's words after the /boss that started this run: the card's task; null, the brief's GOAL.
+// shortcut: kept in memory, so a reload falls back to the GOAL; move it into `live` if that matters.
+let said: string | null = null
+// The finished toast, held while boss still works: shown when the main turn ends, if the run is still over.
+// shortcut: lost on a reload, so that toast never shows; move it into `live` if that matters.
+let heldToast: string | null = null
 // Tool calls still running per boss agent: one long call is not a quiet agent.
 const inFlight = new Map<string, number>()
 // The run the day already counted, and whether it counted its pass: a verdict that changes counts once.
@@ -463,6 +469,7 @@ function withReport(proof: BossLiveProof | null, lane: BossLiveLane, answer: str
 async function endJob($: $, id: string | undefined, report = '', how: { stopped?: boolean; timer?: boolean } = {}) {
   const now = await $.clock.now()
   let toast: string | null = null
+  let isHeld = false
   let day: Partial<Day> | null = null
   let verdict: BossLiveResult | null = null
   let counted: typeof dayRun = dayRun
@@ -480,6 +487,7 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
     const known = s.agents[id]
     const agents = known === undefined ? s.agents : { ...s.agents, [id]: { ...known, endedAt: now, ...(isStopped ? { stopped: true as const } : {}) } }
     toast = null
+    isHeld = false
     if (isStopped) {
       toast = 'Boss: stopped'
     } else if (proof !== null && proof.verdict !== null && s.proof?.verdict !== proof.verdict) {
@@ -495,6 +503,8 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
     } else if (s.jobs[id] !== undefined && isDone && s.run !== null && now - s.run.startedAt > 60_000 && (proof === null || proof.verdict !== null)) {
       const n = s.run.count
       toast = `Boss finished: ${n} agent${n === 1 ? '' : 's'}, ${clock(Math.round((now - s.run.startedAt) / 1000))}`
+      // Boss still works while its turn runs, or once a Claude agent's hand-back wakes it.
+      isHeld = mainTurn !== null && (mainTurn.running || job.lane in LANES)
     }
     const finished = isDone && s.run !== null ? { startedAt: s.run.startedAt, endedAt: now, count: s.run.count } : s.finished
     const isNewVerdict = proof !== null && proof.verdict !== null && s.proof?.verdict !== proof.verdict
@@ -529,7 +539,8 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
       proved = times
     }
   }
-  if (toast !== null) $.ui.toast(toast)
+  if (isHeld) heldToast = toast
+  else if (toast !== null) $.ui.toast(toast)
   if (day !== null) await addToDay($, now, day).catch(() => undefined)
 }
 
@@ -861,8 +872,7 @@ export const register: Register = on => {
     }
     // The owner's lessons, read from disk at each dispatch, so one learned mid-run reaches the next agent.
     const prompt = lane === undefined ? e.prompt : withLessons(e.prompt, await recall($, lane))
-    // The inspector runs in the foreground: its first human test comes back before the second message.
-    const ran = await next(lane === 'inspector' ? { ...e, prompt, background: false } : prompt === e.prompt ? e : { ...e, prompt })
+    const ran = await next(prompt === e.prompt ? e : { ...e, prompt })
     if (lane !== undefined && ran.agentId !== undefined) {
       // A boss agent makes this a boss session.
       await update($, learn, s => (s.isBoss ? s : { ...s, isBoss: true }))
@@ -958,6 +968,10 @@ export const register: Register = on => {
     } else {
       // Aborted or answered, the main turn is over: the card stops looking busy.
       mainTurn = { id: e.turnId, running: false, at: mainTurn?.at ?? 0, hasCall: false }
+      // A held finished toast shows now, unless the run went on meanwhile.
+      const held = heldToast
+      heldToast = null
+      if (held !== null && (await read($, live)).run === null) $.ui.toast(held)
       lineTicker?.cancel()
       lineTicker = null
       $.ui.invalidate('ui.render')
@@ -999,8 +1013,11 @@ export const register: Register = on => {
       return next(e)
     }
     personSeq = ++seq
+    const command = e.command
+    const words = command === undefined ? /^\s*\/boss(?::boss|:mode)?(?![\w:-])([\s\S]*)$/.exec(e.text)?.[1] : /^boss(?::boss|:mode)?$/.test(command.name) ? command.args : undefined
+    let isNewAsk = false
     await update($, live, s => {
-      const isNewAsk = Object.keys(s.jobs).length === 0 && !s.isWaiting
+      isNewAsk = Object.keys(s.jobs).length === 0 && !s.isWaiting
       return {
         ...s,
         isWaiting: false,
@@ -1012,6 +1029,8 @@ export const register: Register = on => {
         task: isNewAsk ? null : s.task,
       }
     })
+    // A new ask names the run: in the person's words when it is a /boss prompt, else by the brief's GOAL.
+    if (isNewAsk) said = words === undefined || words.trim() === '' ? null : short(words, 200)
 
     return next(e)
   })
@@ -1031,10 +1050,11 @@ export const register: Register = on => {
   })
   // A foreground builder's result, or the next tool after a background hand-back (whose notice can
   // arrive before the builder is marked ended), reaches the main model with this beside it.
+  // A picker's answers are the person's words too: the opening lines come back with them.
   on('classic.PostToolUse', async ($, e, next) => {
     const ran = await next(e)
     if (e.agent_id !== undefined || !(await read($, learn)).isBoss) return ran
-    const back = await builderBack($, told)
+    const back = [...(e.tool_name === 'AskUserQuestion' ? [OPEN_NUDGE] : []), ...(await builderBack($, told))]
     return back.length === 0 ? ran : { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...back] }
   })
   // A reply that asks in prose, says it learned with nothing written, or hides an unproven build goes back once per turn.
@@ -1162,8 +1182,9 @@ export const register: Register = on => {
     // The main turn as its events report it; after a reload, the band's own word.
     const mainRunning = mainTurn?.running ?? e.props.isWorking
     // The pulse runs only while someone is working.
-    // Between agents: the builder is done and boss reads its work before the inspector.
-    const isBetween = jobs.length === 0 && !s.isWaiting && s.proof !== null && s.proof.verdict === null && s.finished !== null && mainRunning
+    // Between agents: the builder is done and boss reads its work before the inspector. After a
+    // verdict too, while a main turn seen running goes on (pushing, opening pull requests).
+    const isBetween = jobs.length === 0 && !s.isWaiting && s.proof !== null && s.finished !== null && (s.proof.verdict === null ? mainRunning : mainTurn?.running === true)
     const isTicking = jobs.length > 0 || s.isWaiting || isBetween
     if (isTicking && ticker === null) {
       ticker = $.clock.every(5000, () => {
@@ -1247,9 +1268,10 @@ export const register: Register = on => {
     const runStart = s.run?.startedAt ?? (isBetween ? s.finished?.startedAt : undefined)
     const elapsed = runStart === undefined ? null : Math.max(0, Math.floor((now - runStart) / 1000))
 
-    // What's happening, in plain words. The task: the brief's GOAL, or the first agent's own words.
+    // What's happening, in plain words. The task: the person's /boss words, else the brief's GOAL,
+    // else the first agent's own words.
     const firstWords = team[0]?.[1].description.split(/(?<=[.!?])\s/)[0]
-    const task = s.task ?? (firstWords === undefined || firstWords.trim() === '' ? null : short(firstWords, 200))
+    const task = said ?? s.task ?? (firstWords === undefined || firstWords.trim() === '' ? null : short(firstWords, 200))
     // Right now: the latest thing any working agent did; the run's state when none works.
     const acts = jobs.length === 0 ? [] : Object.entries(s.jobs).map(([id, job]) => {
       const role = ROLE[job.lane] ?? job.lane
@@ -1289,7 +1311,7 @@ export const register: Register = on => {
     const current =
       jobs.length > 0
         ? Math.max(...jobs.map(stepOf))
-        : verdict !== null
+        : verdict !== null && !isBetween
           ? 3
           : team.length > 0
             ? Math.max(...reached)
@@ -1533,10 +1555,22 @@ export const register: Register = on => {
         stageAt: (kind === 'turn' ? s.waitingSince : kind === 'done' || kind === 'failed' ? proof?.doneAt : null) ?? stage.at,
         now,
       }
+      // The team in counts by role and state, in order of first start: "3 researchers done, 1 inspector working".
+      const counts = new Map<string, number>()
+      for (const [id, job] of team) {
+        const key = `${ROLE[job.lane] ?? job.lane}|${running.has(id) && asking.has(id) ? 'asking you' : running.has(id) ? 'working' : job.stopped === true ? 'stopped' : 'done'}`
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+      }
+      const teamText = [...counts]
+        .map(([key, n]) => {
+          const [role = '', state] = key.split('|')
+          return `${n} ${role === 'Codex' ? role : role.toLowerCase()}${n === 1 || role === 'Codex' ? '' : 's'} ${state}`
+        })
+        .join(', ')
       const alt = [
         `Boss: ${mood}${note === null ? '' : ` · ${note}`}`,
         subline,
-        ...team.map(([id, job]) => `${ROLE[job.lane] ?? job.lane} ${running.has(id) && asking.has(id) ? 'asking you' : running.has(id) ? 'working' : job.stopped === true ? 'stopped' : 'done'}`),
+        teamText,
         testText === null ? '' : `Your test: ${testText}, ${proofWord}`,
         total > 0 ? `${proven} of ${total} proven${isProofStale && proof?.verdict === 'PASS' ? ' before the change' : ''}` : '',
         team.length === 0 || task === null ? '' : `Task: ${task}`,
