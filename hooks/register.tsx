@@ -1272,7 +1272,8 @@ export const register: Register = on => {
     const HUES = { 'checking the plan': 'plan', 'looking up': 'plan', building: 'build', testing: 'check' } as const
     const hue = kind !== 'working' ? null : phase in HUES ? HUES[phase as keyof typeof HUES] : (['plan', 'build', 'check', 'check'] as const)[current] ?? 'build'
     // A failed test stops the run at Check, with Done still ahead; a run not checked, or a
-    // proof gone stale, leaves Check open. Not while someone works again. Every surface draws these.
+    // proof gone stale, is done with Check left open, so the bar agrees with the "Done" header.
+    // Not while someone works again. Every surface draws these.
     const isUnproven = verdict === 'NOT CHECKED' || isStale
     const drawnSteps =
       jobs.length > 0 || !(verdict === 'FAIL' || isUnproven)
@@ -1280,7 +1281,7 @@ export const register: Register = on => {
         : steps.map((step, k) =>
             k === 2
               ? { ...step, state: verdict === 'FAIL' ? ('failed' as const) : step.state === 'done' ? ('open' as const) : step.state }
-              : k === 3 && (verdict === 'FAIL' || kind === 'still')
+              : k === 3 && verdict === 'FAIL'
                 ? { ...step, state: 'next' as const }
                 : step,
           )

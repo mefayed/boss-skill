@@ -923,9 +923,9 @@ test('each stage carries its one colour, and the rest of the card does not', asy
   await $.turn.complete(done('STATUS: DONE', b))
   const i = await spawn($, 'boss:inspector', 'Check login', 'sonnet', 'ASK: x')
   expect(await look()).toEqual(['check', working('Testing', true)])
-  // Finished but not checked: grey, on the mark and the word only.
+  // Finished but not checked: grey, on the mark, the word and the Done step only.
   await $.turn.complete(done('VERDICT: NOT CHECKED\nCHECKS:\n- login route: NOT CHECKED — no logs', i))
-  expect(await look()).toEqual(['still', ['circle.c', 'circle.ring', 'tspan.w6 c:Done']])
+  expect(await look()).toEqual(['still', ['circle.c', 'circle.ring', 'rect.c grow', 'tspan.w6 c:Done']])
   await say()
   const b2 = await spawn($, 'boss:builder', 'Add login 2', 'sonnet', BRIEF)
   await $.turn.complete(done('STATUS: DONE', b2))
@@ -1082,13 +1082,13 @@ test('a run that was not checked does not look proven, and neither does a stale 
   // Only the words: muted, with no pip beside them.
   expect(svg).toMatch(/<text class="num t3" x="662" y="71" text-anchor="end">not checked</)
   expect(svg).not.toContain('class="pip')
-  // Build was done; Check is hollow, not passed; Done is plain. Nothing is green.
+  // Build was done; Check is hollow, not passed; Done is reached, in grey like the header. Nothing is green.
   expect(filled(svg, 180)).toBe(true)
   expect(filled(svg, 342)).toBe(false)
-  expect(filled(svg, 504)).toBe(false)
+  expect(filled(svg, 504)).toBe(true)
   expect(svg).toMatch(/<rect class="open" x="342.5" y="100.5" width="157" height="2" rx="1"\/>/)
   expect(svg).toMatch(/<text class="t3" x="342" y="93">Check</)
-  expect(svg).toMatch(/<text class="t3" x="504" y="93">Done</)
+  expect(svg).toMatch(/<text class="t1 w6" x="504" y="93">Done</)
   expect(tone(svg)).toBe('still')
   expect(svg).not.toContain('class="sheen"')
 
@@ -1110,7 +1110,7 @@ test('a run that was not checked does not look proven, and neither does a stale 
   expect(svg).not.toContain('class="pip')
   expect(filled(svg, 180)).toBe(true)
   expect(filled(svg, 342)).toBe(false)
-  expect(filled(svg, 504)).toBe(false)
+  expect(filled(svg, 504)).toBe(true)
   expect(svg).toMatch(/<rect class="open" x="342.5" y="100.5" width="157" height="2" rx="1"\/>/)
   expect(tone(svg)).toBe('still')
 })
@@ -2229,14 +2229,14 @@ test('F4: a failed or unchecked verdict reads the same in the picture, its alt a
   await typed($, 'next')
   await built($, 'Add login 2')
   await inspected($, 'Check login 2', UNCHECKED)
-  expect((await card($))?.alt).toContain('Steps: Plan skipped, Build done, Check open, Done next')
+  expect((await card($))?.alt).toContain('Steps: Plan skipped, Build done, Check open, Done now')
   await typed($, 'next')
   const b = await spawn($, 'boss:builder', 'Add login 3', 'sonnet', BRIEF)
   await edit($, '/repo/src/login.ts', b)
   await $.turn.complete(done('STATUS: DONE', b))
   await inspected($, 'Check login 3', PASSED)
   await edit($, '/repo/src/login.ts')
-  expect((await card($))?.alt).toContain('Steps: Plan skipped, Build done, Check open, Done next')
+  expect((await card($))?.alt).toContain('Steps: Plan skipped, Build done, Check open, Done now')
   // A stale pass is no longer green in the terminal either.
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   const head = await ui.find({ text: ' BOSS ' })
