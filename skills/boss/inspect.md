@@ -64,7 +64,7 @@ Never add a GOAL, a paraphrase, the builder's report, your review notes, your th
    - It reproduces, so it is a defect. On the command path with nothing built this session: report it and offer the fix, change nothing. Otherwise use SKILL.md step 5. Small: fix it yourself. Substantial: the one delta bounce to the builder, carrying only the failing setup, command and output. If the bounce was already spent in review, take over (SKILL.md step 5: a fresh opus builder).
    - After a fix (yours or the bounced builder's) inside the files the failing rows exercise, SendMessage the same inspector "The tree changed. Re-run your planned checks from fresh copies, no new ones", with the run baseline taken again around it. After a takeover, or a fix that touches files outside them, dispatch a fresh inspector instead: the one-brief form above, the recorded FIRST HUMAN TEST carried forward word for word, REQUIRED rebuilt from the new diff. It counts toward item 7's three runs.
    - It does not reproduce from fresh state: report "inspector FAIL not reproduced: <setup>; <command>". Your own real-path run is then the evidence.
-   - The FAIL comes from reading the ask differently than the contract did: report both readings to the user in one line as a judgment call. Never overrule it silently.
+   - The FAIL comes from reading the ask differently than the contract did, and the product does what the contract says: it stays a FAIL. Report one line per failing check: `Still failing by the inspector's reading: it expected <X>, you get <Y>`, then the person's own words if they chose <Y> in this task. A FAIL that reproduces against the contract is a defect, never this line. Never call it passed, settled or accepted yourself; only the person settles it.
    - A row that fails only because a later queued subtask has not landed (the path it tries is not built yet) is deferred: report it as deferred, not as a defect and not as a pass, spend no fix round and no re-run on it, and the final inspection becomes mandatory.
 7. Rounds are counted per inspection, whether a subtask's or the final one. Each gets at most two fix rounds (step 5's bounce, then the opus takeover) and three inspector runs. Still FAIL after the takeover: stop and ask the user (Failure handling), with the failing setup, command and output, and what was tried.
 
@@ -72,6 +72,7 @@ Never add a GOAL, a paraphrase, the builder's report, your review notes, your th
 - `Tried it the way you would: <command> → <key output>` (the inspector passed it)
 - `Not tried the way you'd use it, because <reason>. What I ran instead: <what was run> → <result>`; `install: <cmd>` only when a missing tool caused it
 - `Still failing: <command> → <output>`, and the rounds tried.
+- `Still failing by the inspector's reading: it expected <X>, you get <Y>`, one line per failing check, then the person's own words if they chose <Y> in this task (a FAIL from reading the ask differently, After it replies item 6).
 - Security or CVE work: `attack: <command> → refused in this test (seen succeeding before the fix) — candidate fix — needs expert review`; never seen succeeding before → `unproven`, never "fixed".
 
 ## Limits

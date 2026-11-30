@@ -45,6 +45,10 @@ export type BossLiveProof = {
   by: string | null
   // A counted edit came after a FAIL: another inspector's pass may replace it.
   mayReplace: boolean
+  // The doneAt of a FAIL boss reported as another reading of the ask, and of one the person kept.
+  // Current only while equal to doneAt, so a later verdict resets both.
+  offered: number | null
+  kept: number | null
 }
 
 export type BossLiveQuestion = {

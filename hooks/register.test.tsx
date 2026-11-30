@@ -1841,13 +1841,18 @@ function session(on: On, tool?: (e: { tool: string; command?: string; file_path?
   on('tool.call', (_, e) => (tool === undefined ? { result: {} } : tool(e as never)) as never)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
+  // Every prompt submitted, the person's and any a press starts.
+  const sent: string[] = []
+  on('prompt.submit', (_, e) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
   on('classic.Stop', () => ({}))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
   })
-  return { toasts, clock }
+  return { toasts, clock, sent }
 }
 const begin = ($: Engine, turnId: string, text = '/boss add login') => $.turn.start({ text, turnId })
 const finish = ($: Engine, turnId: string, answer: string, reason: 'answer' | 'aborted' = 'answer') =>
@@ -3557,6 +3562,157 @@ test('B1b: a stored FAIL verdict is settled by a reply that says what is still f
   await clock.advance(1000)
   await inspected($, 'Check login', FAILED)
   expect(await finalReply($, 'Login added. Still failing: wrong password → server error 500.')).toBeUndefined()
+})
+
+// --- A FAIL that is only another reading of the ask: boss offers it, only the person keeps it. ---
+const READING = "Still failing by the inspector's reading: it expected a /login page, you get /signin"
+const BOTH_FAILED = 'VERDICT: FAIL\nCHECKS:\n- login route: FAIL — setup `a`; `b` → 404\n- signin page: FAIL — setup `a`; `c` → 500'
+const OFFER = 'Read your ask differently. Your call'
+const KEPT = 'Kept as you decided'
+const SURFACES = ['terminal', 'desktop', 'vscode'] as const
+async function keys($: Engine, surface: (typeof SURFACES)[number] = 'vscode') {
+  const ui = await $.ui.mount({ ...BAND, surface })
+  const found = (await ui.findAll({ type: 'Button' })).map(b => b.key)
+  await ui.unmount()
+  return found
+}
+// The compact line's words and its dot's colour.
+async function compactLine($: Engine, surface: (typeof SURFACES)[number]) {
+  const ui = await $.ui.mount({ ...BAND, surface })
+  const texts = await ui.findAll({ type: 'Text' })
+  await ui.unmount()
+  return [texts[0]?.text, texts.find(t => t.text === '●')?.props?.color]
+}
+// A boss turn whose inspector failed, ended by this reply; what the send-back said.
+async function failedTurn($: Engine, clock: { advance: (ms: number) => Promise<void> }, answer: string, verdict = FAILED) {
+  await begin($, 'm1')
+  await built($)
+  await clock.advance(1000)
+  await inspected($, 'Check login', verdict)
+  const block = await finalReply($, answer)
+  await finish($, 'm1', answer)
+  return block
+}
+
+test('IR1: a FAIL reported as another reading stays red, offers Keep it as it is on every surface, and is settled', async ($, on) => {
+  const { clock } = boss(on)
+  let isCompact = false
+  on('store.get', (_, e) => ({ value: e.key === 'isCompact' ? isCompact : undefined }))
+  expect(await failedTurn($, clock, `Login added. ${READING}`)).toBeUndefined()
+  const drawn = await card($)
+  expect(drawn?.source).toContain('>Failed<')
+  expect(tone(drawn?.source)).toBe('failed')
+  // Drawn as wide as the card allows; its label carries the whole line.
+  expect(drawn?.source).toContain(`aria-label="Failed. ${OFFER}.`)
+  expect(drawn?.source).toContain(`>${OFFER}<`)
+  expect(drawn?.source).not.toContain('did not pass')
+  const lines = await band($)
+  expect(lines).toContain('Failed')
+  expect(lines.some(line => line.includes(OFFER))).toBe(true)
+  for (const surface of SURFACES) expect(await keys($, surface), surface).toEqual(['keep', 'size', 'hide'])
+  isCompact = true
+  for (const surface of SURFACES) {
+    expect(await keys($, surface), surface).toEqual(['keep', 'size', 'hide'])
+    expect((await compactLine($, surface))[0], surface).toContain(`● Failed · ${OFFER}`)
+  }
+})
+
+test('IR2: pressing Keep it as it is turns the card grey and Done, and sends no prompt', async ($, on) => {
+  const { clock, sent } = boss(on)
+  let isCompact = false
+  on('store.get', (_, e) => ({ value: e.key === 'isCompact' ? isCompact : undefined }))
+  await failedTurn($, clock, `Login added. ${READING}`)
+  const before = sent.length
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'keep' })
+  // The open card redraws at once.
+  expect((await ui.findAll({ type: 'Button' })).map(b => b.key)).toEqual(['size', 'hide'])
+  expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toContain('Done')
+  await ui.unmount()
+  expect(sent.length).toBe(before)
+  const drawn = await card($)
+  expect(tone(drawn?.source)).toBe('still')
+  expect(drawn?.source).toContain('>Done<')
+  expect(drawn?.source).toContain(`aria-label="Done. ${KEPT}.`)
+  expect(drawn?.source).toContain(`>${KEPT}<`)
+  expect(drawn?.source).not.toContain('>Failed<')
+  expect(drawn?.alt).toContain('Boss: Done')
+  // The check that failed still reads as failed.
+  expect(drawn?.source).toMatch(/>Check 1 of 2 failed</)
+  const lines = await band($)
+  expect(lines).toContain('Done')
+  expect(lines).not.toContain('Failed')
+  expect(lines.some(line => line.includes(KEPT))).toBe(true)
+  for (const surface of SURFACES) expect(await keys($, surface), surface).toEqual(['size', 'hide'])
+  isCompact = true
+  for (const surface of SURFACES) expect(await compactLine($, surface), surface).toEqual([expect.stringContaining(`● Done · ${KEPT}`), undefined])
+  // The spy sees prompts: the press sent none.
+  await typed($, 'next')
+  expect(sent.slice(before)).toEqual(['next'])
+})
+
+test('IR3: with two failing checks one reading line offers nothing, a line for each does', async ($, on) => {
+  const { clock } = boss(on)
+  await failedTurn($, clock, `Login added. ${READING}`, BOTH_FAILED)
+  const drawn = await card($)
+  expect(drawn?.source).toContain('>Failed<')
+  expect(drawn?.source).toContain('>“login route” did not pass<')
+  expect(drawn?.source).not.toContain(OFFER)
+  expect(await keys($)).toEqual(['size', 'hide'])
+  expect(await finalReply($, `${READING}\n${READING.replace('/login page', 'a 200')}`)).toBeUndefined()
+  expect(await keys($)).toEqual(['keep', 'size', 'hide'])
+})
+
+test('IR4: a later inspector FAIL after Keep turns the card red again, with nothing kept or offered', async ($, on) => {
+  const { clock } = boss(on)
+  await failedTurn($, clock, `Login added. ${READING}`)
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'keep' })
+  await ui.unmount()
+  expect(tone((await card($))?.source)).toBe('still')
+  await clock.advance(1000)
+  await inspected($, 'Check login again', FAILED)
+  const drawn = await card($)
+  expect(tone(drawn?.source)).toBe('failed')
+  expect(drawn?.source).toContain('>Failed<')
+  expect(drawn?.source).not.toContain(KEPT)
+  expect(drawn?.source).not.toContain(OFFER)
+  expect(await keys($)).toEqual(['size', 'hide'])
+})
+
+test('IR5: a reply without the reading line leaves a FAIL as today, and the line then offers Keep', async ($, on) => {
+  const { clock } = boss(on)
+  expect(await failedTurn($, clock, 'Login added. Still failing: wrong password → server error 500.')).toBeUndefined()
+  const drawn = await card($)
+  expect(tone(drawn?.source)).toBe('failed')
+  expect(drawn?.source).toContain('>“login route” did not pass<')
+  expect(drawn?.source).not.toContain(OFFER)
+  expect((await band($)).some(line => line.includes('Stopped: your test failed'))).toBe(true)
+  for (const surface of SURFACES) expect(await keys($, surface), surface).toEqual(['size', 'hide'])
+  await finalReply($, READING)
+  expect(await keys($)).toEqual(['keep', 'size', 'hide'])
+})
+
+test('IR6: the reading line from an agent, or in a session boss never ran in, changes nothing', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm0', 'explain the flags')
+  expect(await finalReply($, READING)).toBeUndefined()
+  await finish($, 'm0', READING)
+  expect(await band($)).toEqual([])
+  await failedTurn($, clock, 'Login added. Still failing: wrong password → server error 500.')
+  await $.classic.Stop({ agent_id: 'Check login-id', stop_hook_active: false, last_assistant_message: READING })
+  expect(await keys($)).toEqual(['size', 'hide'])
+  // The same line from the main session offers it.
+  await finalReply($, READING)
+  expect(await keys($)).toEqual(['keep', 'size', 'hide'])
+})
+
+test('IR7: the reading line counts on a reply after a send-back, too', async ($, on) => {
+  const { clock } = boss(on)
+  expect(await failedTurn($, clock, 'Login added.')).toBe(SENT_BACK)
+  expect(await keys($)).toEqual(['size', 'hide'])
+  expect((await $.classic.Stop({ stop_hook_active: true, last_assistant_message: `Login added. ${READING}` })).block).toBeUndefined()
+  expect(await keys($)).toEqual(['keep', 'size', 'hide'])
 })
 
 test('B1c: a build with no verdict at all is not settled by naming what was not checked', async ($, on) => {

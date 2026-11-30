@@ -13,7 +13,7 @@ import { redact } from './redact'
 const live = atom(
   { plugin: 'boss', key: 'live' } as const,
   { jobs: {}, agents: {}, run: null, proof: null, finished: null, isWaiting: false, inPicker: false, waitingSince: null, questions: [], hadRun: false, task: null },
-  { shape: 'live-7' },
+  { shape: 'live-8' },
 )
 const isHidden = atom({ plugin: 'boss', key: 'isHidden' } as const, false)
 const learn = atom({ plugin: 'boss', key: 'learn' } as const, { isBoss: false, asked: false, wroteMemory: false, blocked: false }, { shape: 'learn-1' })
@@ -426,11 +426,24 @@ async function addJob($: $, id: string, job: BossLiveJob, goal: string | null = 
   }
 }
 
-const EMPTY: BossLiveProof = { test: null, verdict: null, checks: [], builder: null, doneAt: null, by: null, mayReplace: false }
+const EMPTY: BossLiveProof = { test: null, verdict: null, checks: [], builder: null, doneAt: null, by: null, mayReplace: false, offered: null, kept: null }
 
 // Building again: the verdict no longer stands, the checks wait to be proven again.
 function reopened(proof: BossLiveProof): BossLiveProof {
-  return { ...proof, verdict: null, by: null, mayReplace: false, doneAt: null, builder: 'working', checks: proof.checks.map(check => ({ name: check.name, result: null })) }
+  return { ...proof, verdict: null, by: null, mayReplace: false, doneAt: null, offered: null, kept: null, builder: 'working', checks: proof.checks.map(check => ({ name: check.name, result: null })) }
+}
+// A FAIL boss reported as another reading of the ask, or one the person kept: true only for this verdict.
+const isCurrent = (proof: BossLiveProof | null, at: number | null | undefined) =>
+  proof?.verdict === 'FAIL' && proof.doneAt !== null && at === proof.doneAt
+// Boss's reply names the inspector's reading once for each failing check: the FAIL is offered to the person.
+async function offer($: $, answer: string) {
+  const lines = answer.match(/still failing by the inspector['’]s reading:/gi)?.length ?? 0
+  if (lines === 0) return
+  await update($, live, s => {
+    const proof = s.proof
+    if (proof?.verdict !== 'FAIL' || lines < Math.max(1, proof.checks.filter(check => check.result === 'FAIL').length)) return s
+    return { ...s, proof: { ...proof, offered: proof.doneAt } }
+  })
 }
 // A reopen also forgets what the last pass proved.
 function forgetProof() {
@@ -1100,9 +1113,12 @@ export const register: Register = on => {
   on('classic.Stop', async ($, e, next) => {
     const ran = await next(e)
     const s = await read($, learn)
-    if (e.agent_id !== undefined || e.stop_hook_active || s.blocked || !s.isBoss) return ran
-    const hasPicker = await $.tool.list().then(tools => tools.some(t => t.name === 'AskUserQuestion'), () => false)
+    if (e.agent_id !== undefined || !s.isBoss) return ran
     const answer = e.last_assistant_message ?? ''
+    // Read even on a reply after a send-back: the offer is the reply's, not the check's.
+    await offer($, answer)
+    if (e.stop_hook_active || s.blocked) return ran
+    const hasPicker = await $.tool.list().then(tools => tools.some(t => t.name === 'AskUserQuestion'), () => false)
     const reply = replyProblem(answer, s, hasPicker)
     // Runs even when the reply check wins, so a reply that settles the build still settles it.
     const owed = await unproven($, answer, s.asked || reply !== null, sentBack)
@@ -1277,6 +1293,10 @@ export const register: Register = on => {
       }
     }
     const isStale = isProofStale && proof?.verdict === 'PASS'
+    // A FAIL the person kept is finished and unproven, like not checked; one boss offered waits on their press.
+    const isKept = isCurrent(proof, proof?.kept)
+    const isOffered = !isKept && isCurrent(proof, proof?.offered)
+    const isFailed = proof?.verdict === 'FAIL' && !isKept
     // A boss agent waiting on your approval: what for, in plain words, and who asks.
     const asker = Object.entries(s.jobs).find(([id]) => asking.has(id))
     const askText = asker === undefined ? null : `Asking you to ${askPhrase(asking.get(asker[0]) ?? '')} · ${ROLE[asker[1].lane] ?? asker[1].lane}`
@@ -1286,7 +1306,7 @@ export const register: Register = on => {
     const accent =
       proof?.verdict === 'PASS' && jobs.length === 0 && !isStale
         ? 'success'
-        : proof?.verdict === 'FAIL' || (proof?.verdict === null && proof.builder === 'blocked')
+        : isFailed || (proof?.verdict === null && proof.builder === 'blocked')
           ? 'error'
           : (TONE[phase] ?? 'claude')
     const mood = isBetween
@@ -1295,7 +1315,7 @@ export const register: Register = on => {
         ? (MOOD[phase] ?? 'Working')
         : proof?.verdict === 'PASS'
           ? 'Done'
-          : proof?.verdict === 'FAIL'
+          : isFailed
             ? 'Failed'
             : 'Done'
 
@@ -1342,11 +1362,15 @@ export const register: Register = on => {
             ? isProofStale
               ? 'Finished: a checked file changed since'
               : 'Finished: inspector says your test passed'
-            : verdict === 'FAIL'
-              ? 'Stopped: your test failed'
-              : verdict === 'NOT CHECKED'
-                ? 'Finished, not checked'
-                : 'Finished')
+            : isOffered
+              ? 'Read your ask differently. Your call'
+              : isKept
+                ? 'Kept as you decided'
+                : verdict === 'FAIL'
+                  ? 'Stopped: your test failed'
+                  : verdict === 'NOT CHECKED'
+                    ? 'Finished, not checked'
+                    : 'Finished')
     // A new phrase waits until the shown one has held 1.5s; a settled run, or an ask coming or going, shows at once.
     const isAskChange = askText !== null || shown?.text.startsWith('Asking you to ') === true
     if (shown === null || (shown.text !== candidate && (acts.length === 0 || isAskChange || now - shown.at >= HOLD_MS))) shown = { text: candidate, at: now }
@@ -1416,7 +1440,7 @@ export const register: Register = on => {
             ? isStale
               ? 'still'
               : 'done'
-            : proof?.verdict === 'FAIL' || (proof?.verdict === null && proof.builder === 'blocked')
+            : isFailed || (proof?.verdict === null && proof.builder === 'blocked')
               ? 'failed'
               : isBetween
                 ? 'working'
@@ -1428,13 +1452,14 @@ export const register: Register = on => {
     // proof gone stale, is done with Check left open, so the bar agrees with the "Done" header.
     // Not while someone works again. Every surface draws these.
     const isUnproven = verdict === 'NOT CHECKED' || isStale
+    // A kept FAIL draws its steps as not checked, and keeps its failed pips.
     const drawnSteps =
-      jobs.length > 0 || !(verdict === 'FAIL' || isUnproven)
+      jobs.length > 0 || !(isFailed || isUnproven || isKept)
         ? steps
         : steps.map((step, k) =>
             k === 2
-              ? { ...step, state: verdict === 'FAIL' ? ('failed' as const) : step.state === 'done' ? ('open' as const) : step.state }
-              : k === 3 && verdict === 'FAIL'
+              ? { ...step, state: isFailed ? ('failed' as const) : step.state === 'done' ? ('open' as const) : step.state }
+              : k === 3 && isFailed
                 ? { ...step, state: 'next' as const }
                 : step,
           )
@@ -1455,7 +1480,7 @@ export const register: Register = on => {
           : `${asked} question${asked === 1 ? ' is' : 's are'} waiting for you in ${where}`
         : kind === 'done'
           ? 'Inspector says it passed'
-          : kind === 'failed' && failed[0] !== undefined
+          : kind === 'failed' && failed[0] !== undefined && !isOffered
             ? `“${short(failed[0].name, 50)}” did not pass`
             : rightNow
     // One clock: the run's time, else how long you were asked, else how long the run took.
@@ -1470,9 +1495,13 @@ export const register: Register = on => {
             ? null
             : minutes(length)
 
+    // Only the person settles a FAIL boss offered as another reading; the press sends nothing.
+    const keep = () =>
+      update($, live, now => (isCurrent(now.proof, now.proof?.offered) && now.proof !== null ? { ...now, proof: { ...now.proof, kept: now.proof.doneAt } } : now))
     // Questions are answered in Claude Code's picker; a plain-text ask keeps one press.
     // What the moment needs comes first, so Show less and Hide never move.
     const buttons = [
+      isOffered ? <Button key="keep" label="Keep it as it is" onPress={keep} /> : null,
       s.isWaiting && !s.inPicker ? <Button key="go" label="Go with my picks" variant="primary" hotkey="1" onPress={go} /> : null,
       contextLeftNow !== null && contextLeftNow <= 15 ? (
         <Button key="compact" label="Save & make room" variant={s.isWaiting ? undefined : 'primary'} onPress={saveAndCompact} />
