@@ -159,6 +159,15 @@ const REVEAL = /^\s*(?:show(?: me)?(?: it| them| the \w+(?: \w+)?)?|unhide(?: it
 // The person's words after the /boss that started this run: the card's task; null, the brief's GOAL.
 // shortcut: kept in memory, so a reload falls back to the GOAL; move it into `live` if that matters.
 let said: string | null = null
+// The person's own words for the card: text outside a pasted block, wrappers and tags removed;
+// a request that is only a paste shows the paste's first line.
+const PASTE = /<pasted_content[^>]*>([\s\S]*?)<\/pasted_content[^>]*>/g
+function ownWords(text: string): string {
+  const outside = text.replace(PASTE, ' ').replace(/<\/?[a-z_][\w-]*[^>]*>/gi, ' ').replace(/\s+/g, ' ').trim().replace(/[\s:]+$/, '')
+  if (outside !== '') return outside
+  const pasted = [...text.matchAll(PASTE)].map(m => m[1] ?? '').join('\n')
+  return pasted.split('\n').map(line => line.trim()).find(line => line !== '') ?? ''
+}
 // The finished toast, held while boss still works: shown when the main turn ends, if the run is still over.
 // shortcut: lost on a reload, so that toast never shows; move it into `live` if that matters.
 let heldToast: string | null = null
@@ -1059,7 +1068,8 @@ export const register: Register = on => {
       }
     })
     // A new ask names the run: in the person's words when it is a /boss prompt, else by the brief's GOAL.
-    if (isNewAsk) said = words === undefined || words.trim() === '' ? null : short(words, 200)
+    const own = words === undefined ? '' : ownWords(words)
+    if (isNewAsk) said = own === '' ? null : short(own, 200)
 
     return next(e)
   })

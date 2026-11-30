@@ -3849,3 +3849,21 @@ test('B1e: a stored FAIL verdict is not settled by only naming what was not chec
   await inspected($, 'Check login', FAILED)
   expect(await finalReply($, 'Login added. I didn\u2019t check the logout page.')).toBe(SENT_BACK)
 })
+
+test('S3b: pasted text never shows its wrapper on the card; a paste alone shows its own first words', async ($, on) => {
+  session(on)
+  await typed($, '/boss check the borders of the app : <pasted_content id="fe0e">\nAdaptive Concentric Corner Radius System\nAct as a principal design systems architect\n</pasted_content id="fe0e">')
+  await begin($, 'm1', 'check the borders')
+  const b = await spawn($, 'boss:builder', 'Fix the borders', 'sonnet', BRIEF)
+  let alt = (await card($))?.alt ?? ''
+  expect(alt).toContain('Task: check the borders of the app. ')
+  expect(alt).not.toContain('pasted_content')
+  await $.turn.complete(done('STATUS: DONE', b))
+  await finish($, 'm1', 'Done.')
+  await typed($, '/boss <pasted_content id="ab12">\nRename the --out flag to --output\n</pasted_content id="ab12">')
+  await begin($, 'm2', 'rename')
+  await spawn($, 'boss:builder', 'Rename flag', 'sonnet', BRIEF)
+  alt = (await card($))?.alt ?? ''
+  expect(alt).toContain('Task: Rename the --out flag to --output')
+  expect(alt).not.toContain('pasted_content')
+})
