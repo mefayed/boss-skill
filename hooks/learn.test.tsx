@@ -379,3 +379,48 @@ test('flow 7: a boss run under the guard: a builder loops over its files, an ins
   expect(trim.deny).toBeUndefined()
   expect(await stop($, 'Renamed and proven. (learned: keep reports short)')).toBeUndefined()
 })
+
+const SHORT = 'Cut this to the plain report in about 150 words: what changed, how to try it, what was not checked.'
+// Prose of n words, none of them a question or a test count.
+const words = (n: number) => `${Array.from({ length: n }, (_, k) => `word${k}`).join(' ')}.`
+
+test('R1: a final reply over 200 words of prose goes back once; 200 words, code, a question, the picker or an ask for detail pass', async ($, on) => {
+  world(on)
+  await say($, 'add a cache')
+  expect(await stop($, words(250))).toBeUndefined()
+
+  await asBoss($)
+  await say($, 'add a cache')
+  expect(await stop($, words(201))).toBe(SHORT)
+  expect(await stop($, words(201))).toBeUndefined()
+  await say($, 'ok')
+  expect(await stop($, words(200))).toBeUndefined()
+  await say($, 'go')
+  expect(await stop($, `${words(150)}\n\n\`\`\`\n${words(300)}\n\`\`\``)).toBeUndefined()
+  await say($, 'next')
+  expect(await stop($, `${words(250)}\nShould I also cache the search page?`)).toBeUndefined()
+  await say($, 'next')
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'TTL?', header: 'TTL', options: [], multiSelect: false }] } as never)
+  expect(await stop($, words(250))).toBeUndefined()
+  for (const ask of ['explain how the cache works', 'why is it slow', 'give me more detail', 'tell me in detail', 'the full story please']) {
+    await say($, ask)
+    expect(await stop($, words(250))).toBeUndefined()
+  }
+  // The ask for detail was the last message's, not this one's.
+  await say($, 'ok')
+  expect(await stop($, words(250))).toBe(SHORT)
+  // A normal short report passes untouched.
+  await say($, 'thanks')
+  expect(await stop($, "Saving now works. I reopened the invoice and saw the new amount. I couldn't check refunds.")).toBeUndefined()
+})
+
+test('R3: two reply problems go back as one message, still once a turn', async ($, on) => {
+  world(on)
+  on('tool.list', () => ({ value: [{ name: 'AskUserQuestion' }] }) as never)
+  await asBoss($)
+  await say($, 'keep it short from now on, and pick a store')
+  expect(await stop($, "Done. (learned: keep it short)\n\n1. Which store? — I'd pick memory: no server")).toBe(`${PICKER}\n${SAVE}`)
+  expect(await stop($, 'Done. (learned: keep it short)')).toBeUndefined()
+  await say($, 'ok')
+  expect(await stop($, `Done. (learned: keep it short) ${words(210)}`)).toBe(`${SAVE}\n${SHORT}`)
+})

@@ -25,9 +25,14 @@ export const NEED_REPO = 'boss-live: add REPO: <absolute path> to the brief'
 export const INSPECTOR_BRIEF =
   "boss-live: inspector brief needs REPO: <absolute path> and ASK: (the person's messages, verbatim, from the run file), plus SCRATCH: and the READ-ONLY line, nothing else; CONTRACT, BASELINE and REQUIRED go in the second message (inspect.md)"
 export const REWRITE = 'boss: edit memory files with Edit, never rewrite them with Write — another session may have just added a lesson'
-const ASK_NUMBERED = "Ask as numbered questions (`1. Q? — I'd pick X`) or the picker."
-const ASK_PICKER = 'Ask these choices through the AskUserQuestion picker (your pick first, marked Recommended), not as text lines.'
+export const ASK_NUMBERED = "Ask as numbered questions (`1. Q? — I'd pick X`) or the picker."
+export const ASK_PICKER = 'Ask these choices through the AskUserQuestion picker (your pick first, marked Recommended), not as text lines.'
 const SAVE_FIRST = 'Write the lesson and read it back before saying it is saved.'
+const UNSEEN_COUNT = 'Quote only test counts you saw run this session; otherwise write "the builder reports N, not re-run" or leave the count out.'
+const TOO_LONG = 'Cut this to the plain report in about 150 words: what changed, how to try it, what was not checked.'
+// Beside a main-session call, never a refusal: the call still runs.
+export const LIVE_WRITE =
+  "Boss: this tool call looks like a live write. A live write needs a builder to prepare it with a backup and a dry run, and the person's yes; then only that reviewed call runs."
 
 // The global CLAUDE.md and this project's auto-memory folder.
 export type Places = { claudeMd: string; memory: string }
@@ -144,20 +149,77 @@ export function overBudget(path: string, text: string, at: Places, before = ''):
     : null
 }
 
-// What this turn did that the reply checks need.
-type Turn = { asked: boolean; wroteMemory: boolean }
+// What this turn did, and what the session saw, that the reply checks need.
+// `seen`: every number in a test tally the hooks read; `detail`: the person's last message asked for detail.
+type Turn = { asked: boolean; wroteMemory: boolean; seen: ReadonlySet<number>; detail: boolean }
 
 // A reply with its fenced and inline code left out: a quoted rule is not an ask.
 export const withoutCode = (answer: string) => answer.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '')
 
-// The reason to send the reply back once, or null.
-// With the picker in the session, a choice asked as text lines goes back too.
-export function replyProblem(answer: string, turn: Turn, hasPicker = false): string | null {
-  const prose = withoutCode(answer)
-  const choice = /^\s*\d+[.)]\s.*\?.*\bI['’]d pick\b/m.test(prose) || /Reply\s+["“]?go\b/.test(prose)
-  if (hasPicker && choice && !turn.asked) return ASK_PICKER
-  if (/Reply\s+["“]?go\b/.test(prose) && !/^\s*1\.\s.*\?/m.test(prose) && !turn.asked) return ASK_NUMBERED
-  const claims = /\((?:learned|noted)\s*:(?!\s*(?:none|nothing)\b)|saved (?:it |this |that )?to memory|I['’]ve saved\b[^.\n]{0,40}\b(?:memory|lesson|preference|rule)/i
-  if (claims.test(prose) && !turn.wroteMemory) return SAVE_FIRST
-  return null
+// A test count the reply states ("331 pass", "331 tests passed", "all 42 tests pass"), not "step 3 passed"
+// or "5 failed logins": a word after it other than tests or a small joining word makes it no test count.
+const COUNT =
+  /(?<!\b(?:step|steps|check|phase|stage|round|case|item|part|task|attempt|try)\s)\b(\d+)\s+(?:tests?\s+)?(?:pass|passed|passing|fail|failed|failing)\b(?!\s+(?!(?:tests?|specs?|cases?|checks?|and|or|in|of|from|on|with|out|so|now|too)\b)[a-z]{3,})/gi
+// An MCP tool's own name, split into words: `update-many`, `insertOne`, `executeCOQLQuery`.
+const WRITE_WORDS = ['insert', 'update', 'delete', 'drop', 'create', 'write', 'set', 'put', 'patch', 'remove', 'upsert', 'rename']
+// A SQL or Mongo write statement, by its shape, so "please update the doc" is none.
+const SQL_WRITE =
+  /\b(?:INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW|COLLECTION|USER|ROLE)|ALTER\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW|USER|ROLE)|TRUNCATE\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\w*\s+)?(?:UNIQUE\s+)?(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW|FUNCTION|TRIGGER|USER|ROLE|EXTENSION)|REPLACE\s+INTO|MERGE\s+INTO|GRANT\s+[\s\S]+?\sON\s)/i
+const MONGO_WRITE = /\b(?:insertOne|insertMany|updateOne|updateMany|replaceOne|deleteOne|deleteMany|drop|dropDatabase|bulkWrite|findOneAndUpdate|findOneAndDelete|createIndex)\s*\(/
+const REDIS_WRITE = /(?:^|\s)(?:SET|DEL|HSET|FLUSHALL|FLUSHDB|EXPIRE)(?:\s|$)/i
+const DB_CLIENTS = ['psql', 'mysql', 'mariadb', 'sqlite3', 'mongosh', 'mongo', 'redis-cli', 'sqlcmd', 'clickhouse-client', 'cqlsh']
+// Commands that only read what they name: a write statement in their arguments changes nothing.
+const READERS = ['grep', 'egrep', 'rg', 'ag', 'cat', 'less', 'more', 'head', 'tail', 'bat', 'wc', 'find', 'ls', 'git', 'diff']
+const writesData = (text: string) => SQL_WRITE.test(text) || MONGO_WRITE.test(text)
+// Every string in a call's input, nested ones too.
+const strings = (value: unknown): string[] =>
+  typeof value === 'string' ? [value] : typeof value === 'object' && value !== null ? Object.values(value).flatMap(strings) : []
+
+// A shell command that runs a database client with a write: `psql -c "UPDATE …"`, `echo "DELETE …" | psql`, a heredoc.
+// shortcut: SQL read from a file (`psql -f x.sql`, `cat x.sql | psql`) is not seen; parse the file if that matters.
+function shellWrite(command: string): boolean {
+  const word = (segment: string) =>
+    segment.trim().replace(/^[($`{]+/, '').split(/\s+/).find(w => !/^\w+=/.test(w) && !['sudo', 'time', 'env', 'command', 'exec'].includes(w))?.split('/').pop() ?? ''
+  const live = command.split(/\n|;|&&|\|\||\|/).filter(segment => !READERS.includes(word(segment)))
+  const client = live
+    .flatMap(segment => segment.replace(/"[^"]*"|'[^']*'/g, ' ').split(/\s+/))
+    .map(w => w.split('/').pop() ?? '')
+    .find(w => DB_CLIENTS.includes(w))
+  if (client === undefined) return false
+  const text = live.join('\n')
+  return writesData(text) || (client === 'redis-cli' && REDIS_WRITE.test(text))
 }
+
+// A call that may change live data: an MCP tool named for a write or carrying a write statement, or a
+// database client run with one from the shell.
+export function isLiveWrite(call: object): boolean {
+  const { tool, tool_use_id: _id, agentId: _agent, requestMeta: _meta, ...input } = call as { tool?: unknown; tool_use_id?: unknown; agentId?: unknown; requestMeta?: unknown; command?: unknown }
+  if (tool === 'Bash') return typeof input.command === 'string' && shellWrite(input.command)
+  if (typeof tool !== 'string' || !tool.startsWith('mcp__')) return false
+  const name = tool.split('__').slice(2).join(' ')
+  const words = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)
+  const has = (list: string[]) => words.some(word => list.includes(word))
+  return has(WRITE_WORDS) || (has(['execute', 'exec', 'run']) && has(['sql', 'query'])) || strings(input).some(writesData)
+}
+
+// The reasons to send the reply back once, in order; empty when none.
+// With the picker in the session, a choice asked as text lines goes back too.
+export function replyProblem(answer: string, turn: Turn, hasPicker = false): string[] {
+  const prose = withoutCode(answer)
+  const found: string[] = []
+  const choice = /^\s*\d+[.)]\s.*\?.*\bI['’]d pick\b/m.test(prose) || /Reply\s+["“]?go\b/.test(prose)
+  if (hasPicker && choice && !turn.asked) found.push(ASK_PICKER)
+  else if (/Reply\s+["“]?go\b/.test(prose) && !/^\s*1\.\s.*\?/m.test(prose) && !turn.asked) found.push(ASK_NUMBERED)
+  const claims = /\((?:learned|noted)\s*:(?!\s*(?:none|nothing)\b)|saved (?:it |this |that )?to memory|I['’]ve saved\b[^.\n]{0,40}\b(?:memory|lesson|preference|rule)/i
+  if (claims.test(prose) && !turn.wroteMemory) found.push(SAVE_FIRST)
+  // A sentence that says the count is the builder's and not re-run quotes no count of its own.
+  const stated = answer.split(/(?<=[.!?])\s+|\n/).filter(line => !/\bnot re-?run\b/i.test(line)).join('\n')
+  if ([...stated.matchAll(COUNT)].some(m => !turn.seen.has(Number(m[1])))) found.push(UNSEEN_COUNT)
+  // A reply that asks the person something, or answers an ask for detail, may run long.
+  const isAsking = turn.asked || /\?\s*$/.test(prose.trim()) || /^\s*\d+[.)]\s.*\?/m.test(prose) || /Reply\s+["“]?go\b/.test(prose)
+  if (!isAsking && !turn.detail && prose.split(/\s+/).filter(word => /\w/.test(word)).length > 200) found.push(TOO_LONG)
+  return found
+}
+
+// The person asked for the long form: "explain", "more detail", "in detail", "full", "why".
+export const DETAIL = /\b(?:explain\w*|more details?|in detail|full|fully|why)\b/i

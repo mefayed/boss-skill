@@ -5,7 +5,7 @@ import type { BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLive
 import { outsideRun, readContract, readInspection, readQuestions, readStatus, short } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
 import { bashRule, clean, inRoots, inScratch, scratchRoot, within, type Roots } from './guard'
-import { AFTER_COMPACT, BUILDER_BACK, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, NEED_REPO, NO_PASS, NUDGE, OPEN_NUDGE, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, withLessons, withoutCode } from './learn'
+import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, LIVE_WRITE, NEED_REPO, NO_PASS, NUDGE, OPEN_NUDGE, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -120,6 +120,9 @@ function minutes(seconds: number): string {
 // What each boss agent did last, as one of a few fixed phrases: never a path, a
 // command, a URL or a query. `counts` holds a test run's tally ("5 pass, 2 fail").
 const doing = new Map<string, { what: string; at: number; counts?: string }>()
+// Every number in a test tally the hooks read this session, from the main session or any agent:
+// a reply may quote only these. shortcut: a reload forgets them, so a true count may go back once.
+const seenCounts = new Set<number>()
 // Files edited this run, only to count them.
 let edited = new Set<string>()
 // Files the builders edited this run, and those the last pass proved: an edit to one
@@ -671,7 +674,8 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     if (what !== null) return { deny: `boss-live: ${rules.who} may not ${what}${where} — report it under OPEN instead` }
   }
   // Right now, in fixed phrases: what kind of work, never what it touched. An edit counts once it ran.
-  const isTest = lane !== undefined && e.tool === 'Bash' && TESTS.test(e.command)
+  const isTestRun = e.tool === 'Bash' && TESTS.test(e.command)
+  const isTest = lane !== undefined && isTestRun
   if (lane !== undefined && e.agentId !== undefined) {
     const tool = String(e.tool)
     const what = READS.includes(tool)
@@ -760,8 +764,11 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
   const ran = await next(e)
   // A finished test run adds its tally.
   const output = ran.result as { stdout?: unknown; stderr?: unknown } | undefined
-  const counts = isTest ? testCounts(`${typeof output?.stdout === 'string' ? output.stdout : ''}\n${typeof output?.stderr === 'string' ? output.stderr : ''}`) : null
-  if (counts !== null && e.agentId !== undefined) doing.set(e.agentId, { what: `Running tests · ${counts}`, at: await $.clock.now(), counts })
+  const counts = isTestRun ? testCounts(`${typeof output?.stdout === 'string' ? output.stdout : ''}\n${typeof output?.stderr === 'string' ? output.stderr : ''}`) : null
+  // Each number in the tally, their sum ("7 pass, 1 fail" is also 8 tests), and 0: a clean run often prints no fail line.
+  const tally = (counts ?? '').match(/\d+/g)?.map(Number) ?? []
+  if (tally.length > 0) for (const n of [...tally, tally.reduce((sum, n) => sum + n, 0), 0]) seenCounts.add(n)
+  if (counts !== null && isTest && e.agentId !== undefined) doing.set(e.agentId, { what: `Running tests · ${counts}`, at: await $.clock.now(), counts })
   // A job sent to the background says so, whatever path or variable launched it: Codex
   // prints the line on its own. Text that only quotes it (a test file read, a grep) does not count.
   const stdout = (ran.result as { stdout?: unknown } | undefined)?.stdout
@@ -853,6 +860,8 @@ export const register: Register = on => {
   // An inspector brief's shape is refused once per owed builder, or once a turn when none is owed.
   const shaped = new Set<string>()
   let isShapedThisTurn = false
+  // The live-write reminder goes beside one main-session call a turn.
+  let isWriteToldThisTurn = false
   on('session.start', async ($, e, next) => {
     // A builder that ended before this load (a reload or a resumed session) is history, never owed.
     for (const [id, a] of Object.entries((await read($, live)).agents)) {
@@ -973,6 +982,7 @@ export const register: Register = on => {
       if (e.text !== '') {
         await update($, learn, s => ({ ...s, asked: false, wroteMemory: false, blocked: false }))
         isShapedThisTurn = false
+        isWriteToldThisTurn = false
       }
       // A message typed over the last turn, now run as this one, answers the wait.
       const text = e.text.trim()
@@ -1119,11 +1129,13 @@ export const register: Register = on => {
     await offer($, answer)
     if (e.stop_hook_active || s.blocked) return ran
     const hasPicker = await $.tool.list().then(tools => tools.some(t => t.name === 'AskUserQuestion'), () => false)
-    const reply = replyProblem(answer, s, hasPicker)
-    // Runs even when the reply check wins, so a reply that settles the build still settles it.
-    const owed = await unproven($, answer, s.asked || reply !== null, sentBack)
-    const problem = reply ?? owed
-    if (problem === null) return ran
+    const detail = asked !== null && DETAIL.test(asked.text)
+    const reply = replyProblem(answer, { ...s, seen: seenCounts, detail }, hasPicker)
+    // Runs even when the reply check wins, so a reply that settles the build still settles it; a reply that asks owes no proof yet.
+    const owed = await unproven($, answer, s.asked || reply.includes(ASK_PICKER) || reply.includes(ASK_NUMBERED), sentBack)
+    // Every problem goes back in one message.
+    const problem = [...reply, ...(owed === null ? [] : [owed])].join('\n')
+    if (problem === '') return ran
     await update($, learn, now => ({ ...now, blocked: true }))
     return { ...ran, block: problem }
   })
@@ -1190,6 +1202,11 @@ export const register: Register = on => {
       if (ran.deny === undefined && path !== undefined) staleIf($, path)
       if (isDone && isLesson && e.agentId === undefined) await update($, learn, s => ({ ...s, wroteMemory: true }))
       if (isDone && target !== null && !isLesson) await countEdit($, target, e.agentId)
+      // A hook sees a main-session call with its agent only here, so the reminder rides with its result.
+      if (e.agentId === undefined && ran.deny === undefined && !isWriteToldThisTurn && isLiveWrite(e) && (await read($, learn)).isBoss) {
+        isWriteToldThisTurn = true
+        return { ...ran, context: [...(ran.context ?? []), LIVE_WRITE] }
+      }
       return ran
     } finally {
       answered($, e.agentId)

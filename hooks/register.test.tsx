@@ -3472,12 +3472,21 @@ test('H13: silent on a clean PASS after an inspector; a NOT CHECKED board sends 
   expect(await finalReply($, 'Logout added. first human test: NOT CHECKED — no logs')).toBeUndefined()
 })
 
-test('H13: the reply check wins when both apply, and the builder is still owed after it', async ($, on) => {
+test('H13: when the reply check and an unproven build both apply, both go back in one message, and the builder is told once', async ($, on) => {
   boss(on)
   await begin($, 'm1')
   await built($)
-  expect(await finalReply($, 'Done. (learned: keep it short)')).toBe('Write the lesson and read it back before saying it is saved.')
+  expect(await finalReply($, 'Done. (learned: keep it short)')).toBe(`Write the lesson and read it back before saying it is saved.\n${SENT_BACK}`)
   expect(await finalReply($, 'Done. (learned: keep it short)')).toBeUndefined()
+  await begin($, 'm2', 'ok')
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+})
+
+test('H13: a reply that asks as text owes no proof yet: only the ask goes back, and the builder is still owed after it', async ($, on) => {
+  boss(on)
+  await begin($, 'm1')
+  await built($)
+  expect(await finalReply($, 'Login added. I could add logout too. Reply "go" to take my pick.')).toBe("Ask as numbered questions (`1. Q? — I'd pick X`) or the picker.")
   await begin($, 'm2', 'ok')
   expect(await finalReply($, 'Login added.')).toBe(SENT_BACK)
 })
@@ -4022,4 +4031,169 @@ test('S3b: pasted text never shows its wrapper on the card; a paste alone shows 
   alt = (await card($))?.alt ?? ''
   expect(alt).toContain('Task: Rename the --out flag to --output')
   expect(alt).not.toContain('pasted_content')
+})
+
+const UNSEEN = 'Quote only test counts you saw run this session; otherwise write "the builder reports N, not re-run" or leave the count out.'
+// A test run's output, as bun, mocha, cargo and pytest (no fail line on a clean run) print it.
+const OUTPUTS: Record<string, string> = {
+  'bun test': ' 12 pass\n 0 fail\nRan 12 tests',
+  'npm test': '  7 passing\n  1 failing',
+  'cargo test': 'test result: ok. 4 passed; 0 failed; 0 ignored',
+  pytest: '9 passed in 0.50s',
+}
+const RUNS = (e: { tool: string; command?: string }) => ({ result: { stdout: OUTPUTS[e.command ?? ''] ?? '', stderr: '', interrupted: false } })
+
+test('N1: a test count no hook saw this session goes back once; one the main session or an agent ran passes', async ($, on) => {
+  boss(on, RUNS)
+  await begin($, 'm0', 'fix the parser')
+  // Not a boss session: no check.
+  expect(await finalReply($, 'Parser fixed. 331 pass.')).toBeUndefined()
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  await begin($, 'm1', 'fix the parser')
+  expect(await finalReply($, 'Parser fixed. 331 pass.')).toBe(UNSEEN)
+  expect(await finalReply($, 'Parser fixed. 331 pass.')).toBeUndefined()
+  for (const [turn, reply] of [['m2', '331 tests passed.'], ['m3', 'Fixed, and all 42 tests pass.'], ['m4', 'Fixed. 5 failing.']]) {
+    await begin($, turn ?? '', 'and?')
+    expect(await finalReply($, reply ?? '')).toBe(UNSEEN)
+  }
+  for (const [turn, reply] of [['m5', 'Fixed. The builder reports 331 pass, not re-run.'], ['m6', 'Fixed. Step 3 passed after I made 2 passes over the file.'], ['m7', 'Fixed. I added 3 tests.'], ['m8', 'Fixed.'],
+    ['m8b', 'After 5 failed logins the account locks; 2 failing requests retry.']]) {
+    await begin($, turn ?? '', 'and?')
+    expect(await finalReply($, reply ?? '')).toBeUndefined()
+  }
+  // The main session's own run, then a builder's, still running so no proof is owed.
+  await begin($, 'm9', 'run the tests')
+  await bash($, 'bun test')
+  expect(await finalReply($, 'Parser fixed. 12 pass, 0 fail.')).toBeUndefined()
+  const b = await spawn($, 'boss:builder', 'Fix the parser', 'sonnet', BRIEF)
+  await bash($, 'npm test', b)
+  await begin($, 'm10', 'and now?')
+  expect(await finalReply($, 'The builder ran them: 7 passing, 1 failing, 8 tests in all. 12 pass from my run.')).toBeUndefined()
+  // Parallel builders and an inspector, all quoted in one reply; a clean run's 0 failed was seen too.
+  const b2 = await spawn($, 'boss:builder', 'Fix the lexer', 'sonnet', BRIEF)
+  const i = await spawn($, 'boss:inspector', 'Check the parser', 'sonnet', 'ASK: x')
+  await bash($, 'cargo test', b2)
+  await bash($, 'pytest', i)
+  await begin($, 'm11', 'status?')
+  expect(await finalReply($, 'Lexer: 4 passed. Parser: 7 passing. The inspector saw 9 passed, 0 failed.')).toBeUndefined()
+  await begin($, 'm12', 'and?')
+  expect(await finalReply($, 'Lexer: 4 passed, and 5 failing tests.')).toBe(UNSEEN)
+})
+
+test('R3: a learned claim and an unproven build both go back, in one message', async ($, on) => {
+  const { clock } = boss(on)
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  await begin($, 'm1', 'add login, and keep reports short from now on')
+  await built($)
+  expect(await finalReply($, 'Login added. (learned: keep reports short)')).toBe(`Write the lesson and read it back before saying it is saved.\n${SENT_BACK}`)
+  expect(await finalReply($, 'Login added. (learned: keep reports short)')).toBeUndefined()
+  // An unseen count beside the next unproven build: both, once.
+  await clock.advance(1000)
+  await built($, 'Add logout')
+  await begin($, 'm2', 'go on')
+  expect(await finalReply($, 'Logout added. 40 pass.')).toBe(`${UNSEEN}\n${SENT_BACK}`)
+  expect(await finalReply($, 'Logout added. 40 pass.')).toBeUndefined()
+})
+
+const LIVE_WRITE =
+  "Boss: this tool call looks like a live write. A live write needs a builder to prepare it with a backup and a dry run, and the person's yes; then only that reviewed call runs."
+const WRITES = ['mcp__MongoDB__update-many', 'mcp__db__insertOne', 'mcp__pg__DROP_TABLE', 'mcp__x__create_record', 'mcp__x__write_file', 'mcp__x__set_value', 'mcp__x__put-item', 'mcp__x__patchDoc', 'mcp__x__remove_user', 'mcp__x__upsertRecords', 'mcp__x__rename_collection', 'mcp__pg__execute_sql', 'mcp__pg__run-query', 'mcp__Zoho__ZohoCRM_executeCOQLQuery', 'mcp__Zoho__ZohoCRM_updateRecord']
+const READS_ONLY = ['mcp__MongoDB__find', 'mcp__x__list-collections', 'mcp__x__get_settings', 'mcp__x__read_file', 'mcp__x__search', 'mcp__x__count', 'mcp__MongoDB__aggregate', 'mcp__x__describe_table', 'mcp__Dataset__list_outputs', 'mcp__x__run_python', 'mcp__Zoho__ZohoCRM_getRecordCount']
+const mcp = ($: Engine, tool: string, agentId?: string, input: object = {}) => $.tool.call({ ...input, tool, tool_use_id: `u-${tool}`, agentId } as never)
+
+test('W1: a main-session MCP call that looks like a write gets the live-write reminder once a turn, and still runs', async ($, on) => {
+  boss(on, () => ({ result: { ok: true } }))
+  await begin($, 'm0', 'fix the prices')
+  // Not a boss session: nothing.
+  expect((await mcp($, 'mcp__MongoDB__update-many')).context ?? []).toEqual([])
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  let n = 0
+  for (const tool of WRITES) {
+    await begin($, `w${++n}`, 'fix the prices')
+    const ran = await mcp($, tool)
+    expect([tool, ran.deny, ran.result, ran.context]).toEqual([tool, undefined, { ok: true }, [LIVE_WRITE]])
+  }
+  for (const tool of READS_ONLY) {
+    await begin($, `r${++n}`, 'look at the prices')
+    expect([tool, (await mcp($, tool)).context ?? []]).toEqual([tool, []])
+  }
+  // A query tool is judged by the statement it carries.
+  const queries: [object, string[]][] = [
+    [{ sql: 'SELECT * FROM users WHERE plan = 1' }, []],
+    [{ sql: 'UPDATE users SET plan = 2 WHERE id = 7' }, [LIVE_WRITE]],
+    [{ args: { statement: 'delete from orders\nwhere id = 1' } }, [LIVE_WRITE]],
+  ]
+  for (const [input, context] of queries) {
+    await begin($, `q${++n}`, 'fix the prices')
+    expect([input, (await mcp($, 'mcp__pg__query', undefined, input)).context ?? []]).toEqual([input, context])
+  }
+  await begin($, `q${++n}`, 'tidy the users')
+  expect((await mcp($, 'mcp__mongo__run_command', undefined, { command: 'db.users.deleteMany({ plan: 0 })' })).context).toEqual([LIVE_WRITE])
+  await begin($, `q${++n}`, 'tell the team')
+  expect((await mcp($, 'mcp__slack__send_message', undefined, { text: 'please update the doc and drop me a line' })).context ?? []).toEqual([])
+  // Once a turn: a second write in the same turn runs with no reminder.
+  await begin($, 'm1', 'fix the prices')
+  expect((await mcp($, 'mcp__MongoDB__update-many')).context).toEqual([LIVE_WRITE])
+  expect((await mcp($, 'mcp__MongoDB__delete-many')).context ?? []).toEqual([])
+  // A builder's write gets nothing, and leaves the main session's reminder for its own turn.
+  const b = await spawn($, 'boss:builder', 'Fix the prices', 'sonnet', BRIEF)
+  await begin($, 'm2', 'go on')
+  expect((await mcp($, 'mcp__MongoDB__update-many', b)).context ?? []).toEqual([])
+  expect((await mcp($, 'mcp__MongoDB__update-many')).context).toEqual([LIVE_WRITE])
+})
+
+const SHELL_WRITES = [
+  'psql "$DATABASE_URL" -c "UPDATE users SET plan = \'pro\' WHERE id = 7"',
+  "mysql -u root shop -e 'delete from orders where id = 3'",
+  'sqlite3 app.db "INSERT INTO t VALUES (1)"',
+  'mariadb -e "DROP TABLE old_orders"',
+  "mongosh shop --eval 'db.users.updateMany({}, { $set: { a: 1 } })'",
+  'mongo shop --eval "db.orders.deleteOne({ _id: 1 })"',
+  'redis-cli -h cache SET feature:on 1',
+  'redis-cli FLUSHALL',
+  'sqlcmd -S db -Q "TRUNCATE TABLE logs"',
+  'clickhouse-client --query "ALTER TABLE events DELETE WHERE 1"',
+  'cqlsh -e "INSERT INTO ks.t (id) VALUES (1)"',
+  "docker exec -i db psql -U app <<'SQL'\nCREATE INDEX idx ON users (email);\nSQL",
+  'echo "DELETE FROM sessions" | PGPASSWORD=x psql -h db app',
+]
+const SHELL_READS = [
+  'psql "$DATABASE_URL" -c "SELECT count(*) FROM users"',
+  "psql -c '\\d users'",
+  'psql --version',
+  "mongosh shop --eval 'db.users.find({ plan: 1 }).count()'",
+  'redis-cli GET feature:on',
+  'psql --set=ON_ERROR_STOP=1 -c "SELECT 1"',
+  'grep -rn "UPDATE users SET" migrations/',
+  'cat migrations/003_drop_table.sql',
+  "grep -n \"psql -c 'DELETE FROM x'\" README.md",
+  'psql -c "SELECT 1" && grep -c "DELETE FROM" app.log',
+]
+
+test('W2: a database write the main session types in the terminal gets the live-write reminder, sharing the turn\'s one with MCP; reads and agents get nothing', async ($, on) => {
+  boss(on, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  const shell = async (command: string, agentId?: string) => (await $.tool.call({ tool: 'Bash', command, agentId })).context ?? []
+  await begin($, 'm0', 'fix the prices')
+  expect(await shell(SHELL_WRITES[0] ?? '')).toEqual([])
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  let n = 0
+  for (const command of SHELL_WRITES) {
+    await begin($, `w${++n}`, 'fix the prices')
+    expect([command, await shell(command)]).toEqual([command, [LIVE_WRITE]])
+  }
+  for (const command of SHELL_READS) {
+    await begin($, `r${++n}`, 'look at the prices')
+    expect([command, await shell(command)]).toEqual([command, []])
+  }
+  // One reminder a turn, whichever way the write came.
+  await begin($, 'm1', 'fix the prices')
+  expect(await shell(SHELL_WRITES[0] ?? '')).toEqual([LIVE_WRITE])
+  expect((await mcp($, 'mcp__MongoDB__update-many')).context ?? []).toEqual([])
+  await begin($, 'm2', 'fix the prices')
+  expect((await mcp($, 'mcp__MongoDB__update-many')).context).toEqual([LIVE_WRITE])
+  expect(await shell(SHELL_WRITES[1] ?? '')).toEqual([])
+  // A builder's write gets nothing.
+  const b = await spawn($, 'boss:builder', 'Fix the prices', 'sonnet', BRIEF)
+  await begin($, 'm3', 'go on')
+  expect(await shell(SHELL_WRITES[0] ?? '', b)).toEqual([])
 })
