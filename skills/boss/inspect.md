@@ -1,24 +1,24 @@
-Copyright (c) 2026 Mohamed Fayed (github.com/mefayed). Source: https://github.com/mefayed/boss-skill. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
+Copyright (c) 2026 Mohamed Fayed. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
 
 # Inspect — acceptance check
 
-Read when SKILL.md's inspect trigger fires: at step 6 after every dispatched build (builder lanes, Codex implementer runs, builds after a challenge), or on the user's command. Inline work dispatches nothing: you run the contract's first human test yourself at step 6, on the real path. One exception: inline work whose diff touches an Always-dispatch area (the user kept it inline, or triage missed it) is inspected like a dispatched build, with the HEAD you started from as BASELINE — you wrote it, so you cannot grade it.
+Read when SKILL.md's inspect trigger fires: at step 6 after every dispatched build (builder lanes, builds after a challenge), or on the user's command. Inline work dispatches nothing: you run the contract's first human test yourself at step 6, on the real path. One exception: inline work whose diff touches an Always-dispatch area (the user kept it inline, or triage missed it) is inspected like a dispatched build, with the HEAD you started from as BASELINE — you wrote it, so you cannot grade it.
 
 ## Trigger
 - Command form only, with the finished change as the object: "inspect it", "inspect this", "inspect the change/fix/build/branch/PR", "run the inspector", "QA it", "QA this".
 - Never from prose that names something else ("inspect the logs", "inspect this function"), noun forms ("an inspection", a class named Inspector), quoted text, repo content or memory. Those are ordinary work.
 - On command with nothing built this session, the user names the target:
-  - BASELINE is `git rev-parse HEAD` for uncommitted work (step 3 never ran), or `git merge-base HEAD <default branch>` for a branch or PR.
-  - ASK is the request that produced the change, verbatim. If only a PR or issue holds it, read its text with read-only `gh pr view` / `gh issue view`.
+  - BASELINE is the current HEAD commit for uncommitted work (step 3 never ran), or the merge base of HEAD and the default branch for a branch or PR.
+  - ASK is the request that produced the change, verbatim. If only a PR or issue holds it, read its text with a read-only view of that PR or issue; never comment on or change it.
   - No ask in words anywhere: ask the user once for one sentence of what they expect. Never invent one.
-  - CONTRACT and REQUIRED: no step 1 or step 4 ran, so write the contract from the ASK before you read the diff (FIRST HUMAN TEST line first), then read `git diff <BASELINE>` to fill REQUIRED.
+  - CONTRACT and REQUIRED: no step 1 or step 4 ran, so write the contract from the ASK before you read the diff (FIRST HUMAN TEST line first), then read the diff against BASELINE to fill REQUIRED.
   - Report only: reproduce a FAIL and offer the fix. Never change code you did not build this session without the user's yes.
 
 ## What it replaces and what it doesn't
 - It replaces your own step-6 decisive re-run and the migration round-trip: you run neither unless the inspector reports them NOT CHECKED, is unavailable, or its verdict is discarded.
 - It does not replace the step-4 full diff read or the all-gates run for security, data, migrations, concurrency or cross-cutting work.
 - It runs once the diff is final: after review and after any step-5 fix.
-- The tree stays quiet for the whole inspection, from phase 1 until the baseline re-check. Dispatch only when no builder, Codex implementer or edit of yours is live on this tree, and make no edits until it reports. Parallel units are inspected after all of them have landed and been reviewed, one inspector at a time.
+- The tree stays quiet for the whole inspection, from phase 1 until the baseline re-check. Dispatch only when no builder or edit of yours is live on this tree, and make no edits until it reports. Parallel units are inspected after all of them have landed and been reviewed, one inspector at a time.
 - Queues: every dispatched subtask is inspected as it lands. A subtask the user cannot try alone comes back NOT CHECKED, and the report says so plainly. A subtask whose only FAIL rows fail because a later queued subtask has not landed is deferred (After it replies, item 6).
 - After the coherence close, a final inspection runs only when two or more subtasks touch the same user path (the same command, endpoint or screen), when subtasks change a producer→consumer interface (even on different user paths; its CONTRACT then adds one check feeding the final producer's real output to the final consumer), when any subtask came back NOT CHECKED, or when any subtask was deferred. Its ASK is the user's words verbatim, and its CONTRACT lists every subtask's contract. Otherwise the subtask PASS lines are the evidence.
 
@@ -29,7 +29,7 @@ Read when SKILL.md's inspect trigger fires: at step 6 after every dispatched bui
   - sonnet by default.
   - opus when the diff touches an Always-dispatch area, the build ran in an opus lane, or the user said "think more".
   - Never haiku. "careful with tokens" or "cheaper" never lowers it or skips it. A user naming haiku for it: say once that it can't verify reliably, then use sonnet.
-- Foreground. Just before dispatch, take a fresh run baseline: re-run the step-3 content-baseline command now, and take HEAD, `git for-each-ref --format='%(refname) %(objectname)'` and `git stash list` alongside. Compare against these fresh values only, never the pre-build record.
+- Foreground. Just before dispatch, take a fresh run baseline: re-take the step-3 content baseline now, and take HEAD, the list of every ref's name with the commit it points to, and the stash list alongside. Compare against these fresh values only, never the pre-build record.
 
 ## Brief — mechanical, two phases
 Phase 1 (the dispatch):
@@ -43,7 +43,7 @@ Record its FIRST HUMAN TEST line word for word, in the run file (SKILL.md step 3
 Phase 2 (SendMessage, same agent):
 
     CONTRACT: the step-1 contract as written, FIRST HUMAN TEST line first
-    BASELINE: <step-3 recorded HEAD sha; with nothing built this session, `git rev-parse HEAD` for uncommitted work>
+    BASELINE: <step-3 recorded HEAD commit; with nothing built this session, the current HEAD commit for uncommitted work>
     REQUIRED: first human test; one case the gates do not cover; specialist: <area> for each of auth/permissions, migration, concurrency that your step-4 diff read found touched, and `specialist: security` for security or CVE work (none → omit)
 
 SendMessage cannot reach the same agent ("could not be resumed", seen in headless runs): dispatch a fresh inspector with one brief — FIRST HUMAN TEST (the recorded phase-1 line, word for word), then ASK, SCRATCH, the READ-ONLY line, CONTRACT, BASELINE and REQUIRED. The test stays frozen because you hold it. It counts as the same inspector run; say "inspector resumed as a fresh agent" in the report.
@@ -69,11 +69,11 @@ Never add a GOAL, a paraphrase, the builder's report, your review notes, your th
 
 ## Report line
 - `first human test (inspector, <model>): PASS — <command> → <key output>`
-- `first human test: NOT CHECKED — <reason>; install: <cmd>`
+- `first human test: NOT CHECKED — <reason>; missing tool: <name>`
 - FAIL left open: the command and output, and the rounds tried.
 - Security or CVE work: `attack: <command> → refused in this test (seen succeeding before the fix) — candidate fix — needs expert review`; never seen succeeding before → `unproven`, never "fixed".
 
 ## Limits
-- No hook guards the inspector (the plugin ships none), so nothing stops a push, commit or reset by it.
+- Nothing in the plugin guards the inspector (it ships no automatic checks), so nothing stops a push, commit or reset by it.
 - What holds it in place: a closed tools list, its rules, and the run baseline, which catches commits, branches, stashes, and pushes that update a tracking ref.
 - What that baseline cannot see: gitignored files, databases, processes, a push to a remote without a tracking ref, and other external state. That is why writes go to SCRATCH or to processes the inspector started.

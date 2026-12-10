@@ -1,4 +1,4 @@
-Copyright (c) 2026 Mohamed Fayed (github.com/mefayed). Source: https://github.com/mefayed/boss-skill. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
+Copyright (c) 2026 Mohamed Fayed. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
 
 # Boss mode — the full chain for one task
 
@@ -14,7 +14,6 @@ Read when SKILL.md's mode trigger fires. It adds no new machinery: it runs debat
 - Run SKILL.md step 1's Sharpen the ask, its Open choices (questions, then the `assuming:` line) and the outcome list first; the chain starts once no question is open. Carry them and the answers into every stage, so the debate argues the sharpened ask, not the raw words.
 - Small (passes the inline gate): typed as `/boss:mode` or a listed command phrase → run it without asking whether to; read from other words → ask once `This looks small. Run the full chain (about 15–20 model calls) anyway?`. The setup line says so: `This looks small; running the full chain as you asked. Say "skip" to build straight away.` ("just build it" works too).
 - Setup line, plain words: what will run and roughly what it costs. `Full chain: 3 models argue the options, the winner's plan gets checked, then I build and a fresh model tries the result. About 15–20 model calls.`
-- Codex and outside models join only if named in this message. Memory never opts them in. "claude only" holds.
 
 ## Chain
 1. Debate — debate.md as written, open round included. Its exits hold: a unanimous, untested consensus skips to step 2 and says so in one line.

@@ -4,13 +4,13 @@ description: Print a checkpoint of unfinished boss work in chat to keep and past
 argument-hint: [note | resume]
 disable-model-invocation: true
 ---
-Copyright (c) 2026 Mohamed Fayed (github.com/mefayed). Source: https://github.com/mefayed/boss-skill. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
+Copyright (c) 2026 Mohamed Fayed. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
 
 # Boss handoff
 
 The user typed the handoff command.
 
-1. If the boss rules (the text headed `# Boss — multi-model orchestration`) are not already in this conversation, read `${CLAUDE_PLUGIN_ROOT}/skills/boss/SKILL.md` in full and act as its supervisor from here on.
-2. Read `${CLAUDE_PLUGIN_ROOT}/skills/boss/handoff.md`. Argument `resume` → run its Resume on the checkpoint the user pasted (none pasted → ask for it). Anything else, or none → run its Print, with the argument as a note. Every rule in the boss skill still holds.
+1. If the boss rules (the text headed `# Boss — orchestration across Claude models`) are not already in this conversation, read the boss skill's main file in full: `../boss/SKILL.md`, counted from this skill's base directory (the path shown when this skill loaded), and act as its supervisor from here on.
+2. Read `../boss/handoff.md`, counted from the same base directory. Argument `resume` → run its Resume on the checkpoint the user pasted (none pasted → ask for it). Anything else, or none → run its Print, with the argument as a note. Every rule in the boss skill still holds.
 
-Argument: $ARGUMENTS
+Argument: the text the user typed after the command, which follows below as ARGUMENTS; none shown means no argument.
