@@ -1,30 +1,30 @@
-Copyright (c) 2026 Mohamed Fayed. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
+Copyright (c) 2026 Mohamed Fayed. SPDX-License-Identifier: Apache-2.0.
 
 # Challenge mode — procedure
 
-Read only after SKILL.md's gate passed. Debates never need this file.
+Read only after SKILL's gate passed. Debates never need this file.
 
 ## Seats
 
 - One writer, one or more checkers in the order named, one judge. One lap (the writer's turn plus each live checker once) is one round.
 - Named: "<A> writes, <B> checks" or "<A> writes, <B> and <C> check"; "<C> judges" means "judge with <C>". "writer <A>, checker(s) <B>[ and <C>], judge <D>" reads the same, only with the role word directly before a model name. Older forms still work: "X challenge Y" (Y writes, X checks) and chains "A→B→C" / "A, then B, then C" (A writes). Unclear → ask who writes. Same model as writer and checker → ask once: `<x> checking its own plan shares its blind spots — keep it, or pick another checker?`; the answer wins, and each role is its own separate dispatch. The judge in another role → ask, as below.
 - "Debate … then challenge": run the debate first; the winning advocate's model writes the winning option, the other advocates check it, and the debate judge judges again (no menu).
-- No names → auto seats, tiered by SKILL.md's own triage. The checker always outranks the writer (haiku < sonnet < opus < fable), and the judge is never a writer or checker. Fable judges unless it's the checker.
+- No names → auto seats, tiered by SKILL's own triage. The checker always outranks the writer (haiku < sonnet < opus < fable), and the judge is never a writer or checker. Fable judges unless it's the checker.
   - Simple (passes the inline gate): the user asked for it, so run it without asking whether to — haiku writes, sonnet checks, fable judges — and the setup line says `This looks small; challenging it as you asked. Say "skip" to build straight away.`; that answer (or "just build it") → the normal inline flow.
   - Normal (everything else): sonnet writes, opus checks, fable judges.
-  - Hard (SKILL.md's Always-dispatch list): sonnet writes, fable checks, opus judges.
+  - Hard (SKILL's Always-dispatch list): sonnet writes, fable checks, opus judges.
 - The user names one seat → only that seat changes; fill the rest keeping the checker above the writer and the judge apart. The user's own picks break these rules → say so once, then run them as given (never a judge who also writes or checks). No model left that outranks the named writer (e.g. fable writes) → ask: pick a checker, or accept an equal or weaker one.
-- Fable unavailable (SKILL.md Lanes' Fable rule) → opus judges and the seats step down a notch as needed so the checker still outranks the writer (e.g. haiku writes, sonnet checks). Never drop the judge.
-- Every seat and the judge are Claude models. The user naming another vendor's model for a seat or judge → the one plain line from SKILL.md's Model names (this edition runs Claude models only), and that seat is filled by the rules above. Naming a judge never moves fable into a checker seat.
+- Fable unavailable (SKILL Lanes' Fable rule) → opus judges and the seats step down a notch as needed so the checker still outranks the writer (e.g. haiku writes, sonnet checks). Never drop the judge.
+- Every seat and the judge are Claude models. The user naming another vendor's model for a seat or judge → the one plain line from SKILL's Model names (this edition runs Claude models only), and that seat is filled by the rules above. Naming a judge never moves fable into a checker seat.
 - Menu only when asked ("who can challenge?", "list models"): show it, call nobody, wait for a pick.
   `Pick who writes and who checks, e.g. "sonnet writes, opus checks". Models: fable, opus, sonnet, haiku.`
-- Routing per seat, as in SKILL.md: each seat runs as the `advocate` agent with its model.
+- Routing per seat, as in SKILL: each seat runs as the `advocate` agent with its model.
 - Seats and judge are settled before turn 1, then frozen: nothing is added or swapped mid-run.
 
 ## Plan files
 
 - Blind, everyone: relabel each reply once on arrival (Writer, Checker 1/2…, Judge; the seat's own name, self-references and other seat-identifying model or vendor names become labels; names that are the plan's subject stay), then file, brief and relay only the relabeled text. Briefs name roles, never models or scratchpad paths. Check FACTS and the question once for seat-identifying names. No file holds the label→model map: it is the setup line and your report; "show me the discussion" relabels back at display time. Chat messages to the user keep real names; seats never see chat.
-- Boss keeps `<scratchpad>/challenge-<slug>/`: `plan-v<N>.md` (the writer's full plan, relabeled), `ledger.md` (the ids, internal only) and `transcript.md` (every relabeled reply, shown on "show me the discussion"). Only the writer changes plan content.
+- Boss keeps `<scratchpad>/challenge-<slug>/`, holding markdown files named `plan-v<N>` (the writer's full plan, relabeled), `ledger` (the ids, internal only) and `transcript` (every relabeled reply, shown on "show me the discussion"). Only the writer changes plan content.
 - Every brief, every turn, is closed: the question, FACTS, the current version in full, the change log since this seat's last turn, the open ledger, the seat's role and reply shape, and "read-only; verify only what the plan touches." No brief says what not to flag, how severe a finding may be, or that a choice is settled unless the user settled it. Checker briefs add: "Your job is to try to break the plan. If it holds, show what you checked and the risk that remains."
 
 ## Calls
@@ -81,7 +81,7 @@ RESIDUAL RISK: <biggest remaining risk>   (required with AGREE)
 
 - Named judge ("judge with X" / "X judges") → X; X also named as a seat → ask. Auto judge unavailable → the first unseated of fable, opus, sonnet, haiku, run as `fable-advisor`; all four seated → ask. The judge is a Claude model like the seats: say so in the setup line and the report.
 - Blind: the judge sees the same labels every seat sees (Writer, Checker 1/2…). Boss writes the whole judge brief inline: final version, open points with both sides' last words, change log. It contains no file or scratchpad paths. Add "judge only from this brief; do not open files outside the repo." The label→model map appears only in the final report. The judge is never a seat.
-- Reply shape: `WINNER / WHY / RISKS / WHAT WOULD CHANGE THE VERDICT`, each open id ruled UPHELD (plan must change: how) or OVERRULED in WHY; INSUFFICIENT EVIDENCE / REFRAME work as in a debate (debate.md). A re-judge happens at most once, and only if a call is free; otherwise stop with the ceiling message. Judge calls count toward the 10.
+- Reply shape: `WINNER / WHY / RISKS / WHAT WOULD CHANGE THE VERDICT`, each open id ruled UPHELD (plan must change: how) or OVERRULED in WHY; INSUFFICIENT EVIDENCE / REFRAME work as in a debate (the `debate` file). A re-judge happens at most once, and only if a call is free; otherwise stop with the ceiling message. Judge calls count toward the 10.
 - Rulings are never applied silently: the report shows them, and the writer applies upheld ones only after the user's OK; that one writer call is outside the 10, the OK being the explicit lift.
 
 ## Build

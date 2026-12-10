@@ -8,7 +8,7 @@
     {
       "name": "boss",
       "source": "./",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "description": "One orchestrator, the right model for every job."
     }
   ]

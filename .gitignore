@@ -1,6 +1,5 @@
 /bench/
 /tests/
 /scripts/
-/hooks/
 __pycache__/
 .DS_Store

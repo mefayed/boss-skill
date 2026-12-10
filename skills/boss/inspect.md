@@ -1,8 +1,8 @@
-Copyright (c) 2026 Mohamed Fayed. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
+Copyright (c) 2026 Mohamed Fayed. SPDX-License-Identifier: Apache-2.0.
 
 # Inspect — acceptance check
 
-Read when SKILL.md's inspect trigger fires: at step 6 after every dispatched build (builder lanes, builds after a challenge), or on the user's command. Inline work dispatches nothing: you run the contract's first human test yourself at step 6, on the real path. One exception: inline work whose diff touches an Always-dispatch area (the user kept it inline, or triage missed it) is inspected like a dispatched build, with the HEAD you started from as BASELINE — you wrote it, so you cannot grade it.
+Read when SKILL's inspect trigger fires: at step 6 after every dispatched build (builder lanes, builds after a challenge), or on the user's command. Inline work dispatches nothing: you run the contract's first human test yourself at step 6, on the real path. One exception: inline work whose diff touches an Always-dispatch area (the user kept it inline, or triage missed it) is inspected like a dispatched build, with the HEAD you started from as BASELINE — you wrote it, so you cannot grade it.
 
 ## Trigger
 - Command form only, with the finished change as the object: "inspect it", "inspect this", "inspect the change/fix/build/branch/PR", "run the inspector", "QA it", "QA this".
@@ -23,7 +23,7 @@ Read when SKILL.md's inspect trigger fires: at step 6 after every dispatched bui
 - After the coherence close, a final inspection runs only when two or more subtasks touch the same user path (the same command, endpoint or screen), when subtasks change a producer→consumer interface (even on different user paths; its CONTRACT then adds one check feeding the final producer's real output to the final consumer), when any subtask came back NOT CHECKED, or when any subtask was deferred. Its ASK is the user's words verbatim, and its CONTRACT lists every subtask's contract. Otherwise the subtask PASS lines are the evidence.
 
 ## Dispatch
-- Agent `boss:inspector` first, bare `inspector` only on a manual install. This reverses SKILL.md's bare-first order on purpose: a user's own agent named "inspector" may be writable.
+- Agent `boss:inspector` first, bare `inspector` only when boss was set up by hand rather than as a plugin. This reverses SKILL's bare-first order on purpose: a user's own agent named "inspector" may be writable.
 - Missing: run the first human test yourself, as before this file existed, and say "inspector unavailable". Never `general-purpose`, which has Write/Edit.
 - Set the model explicitly:
   - sonnet by default.
@@ -38,7 +38,7 @@ Phase 1 (the dispatch):
     SCRATCH: <absolute scratchpad path>/inspect-<slug>/
     READ-ONLY — no repo edits and no state-changing commands outside SCRATCH; a check that needs one is NOT CHECKED.
 
-Record its FIRST HUMAN TEST line word for word, in the run file (SKILL.md step 3) as well as in chat: a compaction must not lose the frozen test.
+Record its FIRST HUMAN TEST line word for word, in the run file (SKILL step 3) as well as in chat: a compaction must not lose the frozen test.
 
 Phase 2 (SendMessage, same agent):
 
@@ -53,14 +53,14 @@ Never add a GOAL, a paraphrase, the builder's report, your review notes, your th
 
 ## After it replies
 1. Re-take the run baseline and compare it with the one taken just before dispatch. If content, HEAD, refs or stash changed:
-   - The change matches the inspector's STATE, or nothing else could have touched the tree: failed dispatch. Follow SKILL.md's errand rule: inspect the change before any cleanup, discard the verdict, run the checks yourself, and report the inspector's write.
+   - The change matches the inspector's STATE, or nothing else could have touched the tree: failed dispatch. Follow SKILL's errand rule: inspect the change before any cleanup, discard the verdict, run the checks yourself, and report the inspector's write.
    - Another actor could have made it (the user said they edited, a run you thought had stopped): inspect it before any cleanup, discard the verdict without blaming the inspector, and re-inspect once on a quiet tree.
 2. Compare the FIRST HUMAN TEST line of the phase-2 reply with the one you recorded from phase 1, word for word, always. The recorded one is the frozen test. If they differ, the test moved: the verdict is not accepted, whatever the rows say. Run the recorded phase-1 test yourself on the real path and report the move.
-3. Recompute the verdict against REQUIRED plus any added rows returned, not against the stated VERDICT. Any FAIL row is FAIL. Otherwise any REQUIRED row that is missing, or any returned row, REQUIRED or added, that is NOT CHECKED or lacks pasted setup, command and output (values masked as `***` still count), is NOT CHECKED. Otherwise PASS. The effective verdict is the stricter of that and the stated VERDICT (FAIL over NOT CHECKED over PASS); say so when they disagree. Accepted means: the baseline is unchanged, the first human test is unchanged, and the effective verdict is PASS. Only an accepted verdict is exempt from SKILL.md step 7's re-run.
+3. Recompute the verdict against REQUIRED plus any added rows returned, not against the stated VERDICT. Any FAIL row is FAIL. Otherwise any REQUIRED row that is missing, or any returned row, REQUIRED or added, that is NOT CHECKED or lacks pasted setup, command and output (values masked as `***` still count), is NOT CHECKED. Otherwise PASS. The effective verdict is the stricter of that and the stated VERDICT (FAIL over NOT CHECKED over PASS); say so when they disagree. Accepted means: the baseline is unchanged, the first human test is unchanged, and the effective verdict is PASS. Only an accepted verdict is exempt from SKILL step 7's re-run.
 4. PASS: its FIRST HUMAN TEST, command and key output become the report's evidence line. Just before reporting it, re-take the run baseline and compare it with the one taken after that inspection: a change since in files its diff covered → re-inspect (within item 7's three runs), or name exactly which result lacks current evidence. A later subtask's own files don't count.
-5. NOT CHECKED: report which checks and why, with the install offer. Run the nearest available check yourself, and run the migration round-trip yourself if it was the one not checked. Name what you ran as a substitute, never as an upgrade to a pass.
+5. NOT CHECKED: report which checks and why, with the offer to set up the missing tool. Run the nearest available check yourself, and run the migration round-trip yourself if it was the one not checked. Name what you ran as a substitute, never as an upgrade to a pass.
 6. FAIL: reproduce it once yourself, from a fresh copy of the starting state in a new scratch folder, with the pasted setup and then the pasted command. Never on state an earlier run touched. Refill a `***` with a scratch credential you create in the same role and session state, or from the env variable that line names; never print the value, and whatever you forward or report keeps the `***`. Can't refill it: you could not re-run it, so the FAIL stands and goes to the user.
-   - It reproduces, so it is a defect. On the command path with nothing built this session: report it and offer the fix, change nothing. Otherwise use SKILL.md step 5. Small: fix it yourself. Substantial: the one delta bounce to the builder, carrying only the failing setup, command and output. If the bounce was already spent in review, take over (SKILL.md step 5: a fresh opus builder).
+   - It reproduces, so it is a defect. On the command path with nothing built this session: report it and offer the fix, change nothing. Otherwise use SKILL step 5. Small: fix it yourself. Substantial: the one delta bounce to the builder, carrying only the failing setup, command and output. If the bounce was already spent in review, take over (SKILL step 5: a fresh opus builder).
    - After a fix (yours or the bounced builder's) inside the files the failing rows exercise, SendMessage the same inspector "The tree changed. Re-run your planned checks from fresh copies, no new ones", with the run baseline taken again around it. After a takeover, or a fix that touches files outside them, dispatch a fresh inspector instead: the one-brief form above, the recorded FIRST HUMAN TEST carried forward word for word, REQUIRED rebuilt from the new diff. It counts toward item 7's three runs.
    - It does not reproduce from fresh state: report "inspector FAIL not reproduced: <setup>; <command>". Your own real-path run is then the evidence.
    - The FAIL comes from reading the ask differently than the contract did: report both readings to the user in one line as a judgment call. Never overrule it silently.
