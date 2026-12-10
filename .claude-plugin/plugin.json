@@ -2,7 +2,7 @@
   "name": "boss",
   "displayName": "Boss",
   "description": "Orchestration across Claude models: a supervisor session keeps small work inline, dispatches the rest to the cheapest capable model, reviews every diff in full, and reports back compactly.",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "author": {
     "name": "Mohamed Fayed",
     "url": "https://github.com/mefayed"

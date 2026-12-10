@@ -28,7 +28,6 @@
 </p>
 
 <p align="center">
-  <a href="#setup">Setup</a> ·
   <a href="#use">Use</a> ·
   <a href="#what-boss-never-does">Never does</a> ·
   <a href="#the-lanes">Lanes</a> ·
@@ -38,21 +37,6 @@
 </p>
 
 ---
-
-## Setup
-
-Add Boss from the Claude plugin directory, or add this repository as a marketplace in Claude Code and enable the boss plugin. Either way you get the skill _and_ the agents, on CLI and Desktop alike.
-
-The bundled agents register on their own, no copying. On **Claude Desktop**, add it from the **Plugins** menu with the same repository.
-
-<details>
-<summary>Other ways to set it up (fully manual)</summary>
-
-Copy the `skills/boss` folder into your personal Claude Code skills folder, and the files in `agents/` into your personal agents folder.
-
-The skill also works without the agent files. It falls back to `general-purpose` subagents with the builder contract inlined in the brief.
-
-</details>
 
 ## Use
 
@@ -92,11 +76,11 @@ inspect it                    a fresh model tries the change the way you would
 | `who can challenge?` | lists the models you can pick |
 | `debate A vs B, then challenge` | the debate's winner writes the plan, the losers check it |
 | `judge with opus` | puts that model in the judge seat of a debate or challenge (in a debate, if that model was arguing, Fable takes its place) |
-| `write me a prompt for another tool` / `improve this prompt` | hands off to a prompt-writing skill if you have one set up (optional); otherwise boss writes it |
+| `write me a prompt for another tool` / `improve this prompt` | hands off to a prompt-writing skill if you have one (optional); otherwise boss writes it |
 
 </details>
 
-Directives last for the session until you countermand them. Boss also remembers standing preferences through Claude Code's own memory: say a preference once, or correct it twice, and it applies in future sessions too. Traits about you (not repo facts) are also offered as a line for your personal instructions file, so they travel across projects. Secrets are never stored. Nothing extra to set up.
+Directives last for the session until you countermand them. Boss also remembers standing preferences through Claude Code's own memory: say a preference once, or correct it twice, and it applies in future sessions too. Traits about you (not repo facts) are also offered as a line for your personal instructions file, so they travel across projects. Secrets are never stored.
 
 ## Why
 
@@ -119,7 +103,7 @@ Small, local work stays in your chat. Bigger work goes to a builder subagent on 
 - **Commit.** `rule` Builders never commit. Nothing blocks the command itself: the supervisor compares HEAD, refs and the diff after every dispatch, and reviews or unpicks any commit it did not make.
 - **Trust a green it didn't check.** `rule` Builder reports are claims. The supervisor reads the full diff and re-runs the gate. After a dispatched build, a fresh inspector model also tries the change the way you would, and replies PASS, FAIL or NOT CHECKED with the command and its output. Only the supervisor can accept a PASS.
 - **Call another AI vendor's model.** `rule` This edition runs Claude models only; name another vendor and boss says so in one line.
-- **Set up tools or log in for you.** `rule` It tells you the command.
+- **Add tools or log in on its own.** `rule` It tells you what is missing.
 - **Loop.** `rule` One bounce, then a fresh Opus builder takes over. A debate gets one rebuttal round at most.
 - **Store secrets** in memory. `rule`
 - **Report in more than 8 lines.** `rule`
@@ -283,15 +267,15 @@ Boss is markdown only. It has no server, makes no network calls of its own and c
 - Access to the models you want in the lanes; edit the `model:` frontmatter in the agent files under `agents/` to match your plan.
 - A Sonnet or Opus main session. Boss's supervisor is your main model; in our tests Haiku as supervisor skipped boss's own rules (it accepted a user's wrong guess about a bug and committed unasked).
 
-The plugin itself has **zero dependencies**: markdown only. Everything else is optional. When a tool is missing, boss degrades to the nearest available check, says so in its report, and suggests the command that sets it up.
+The plugin itself has **zero dependencies**: markdown only. Everything else is optional. When a tool is missing, boss degrades to the nearest available check, says so in its report, and suggests what to add.
 
 <details>
 <summary>Optional tools</summary>
 
-| Tool | Unlocks | Set up |
-| ---- | ------- | ------ |
-| playwright-cli | driving UI work through the changed interaction | see playwright-cli's own setup instructions |
-| any prompt-writing skill | copy-paste prompts for other tools on explicit ask | add it as a Claude Code skill |
+| Tool | Unlocks |
+| ---- | ------- |
+| playwright-cli | driving UI work through the changed interaction |
+| any prompt-writing skill | copy-paste prompts for other tools on explicit ask |
 
 </details>
 
