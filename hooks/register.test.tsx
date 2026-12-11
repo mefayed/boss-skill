@@ -4197,3 +4197,385 @@ test('W2: a database write the main session types in the terminal gets the live-
   await begin($, 'm3', 'go on')
   expect(await shell(SHELL_WRITES[0] ?? '', b)).toEqual([])
 })
+
+const LANE_SONNET = 'Boss: the person named sonnet for this task, but no sonnet agent ran. Send the sonnet lane now with what you found in FACTS, and let it confirm or report WHY FAILED.'
+const LANE_HAIKU = 'Boss: the person named haiku for this task, but no haiku agent ran. Send the haiku lane now with what you found in FACTS, and let it confirm or report WHY FAILED.'
+const LANE_HAIKU_HALF = 'Boss: the person named haiku for this task, but 1 of the 2 haiku agents they named ran. Send the haiku lane now with what you found in FACTS, and let it confirm or report WHY FAILED.'
+const NAMED_SONNET = 'Boss: the person named sonnet for this task. Print the triage line before any read; at most two quick reads, then send the sonnet lane with what you suspect in FACTS.'
+const READS_SONNET =
+  'Boss: the person named sonnet for this task and you are past two reads. Send the sonnet lane now (a no-edit ask: an errand on sonnet); what you suspect, a dead end included, goes in its FACTS for it to confirm by running it.'
+const NO_AGENT = 'Boss: this reply says `triage: errand` or `triage: dispatch`, but no agent ran this turn. Those mean an agent does the work, never you: send it now.'
+const GO_SONNET = '/boss use sonnet: make saveAll store all items in one request so test.js passes. just go'
+// The person's message: the prompt hook, then its turn.
+async function ask($: Engine, turnId: string, prompt: string) {
+  const ran = await $.classic.UserPromptSubmit({ prompt })
+  await begin($, turnId, prompt)
+  return ran.additionalContext ?? []
+}
+const looked = async ($: Engine, file_path = '/repo/store.js') => (await $.tool.call({ tool: 'Read', file_path } as never)).context ?? []
+async function errand($: Engine, description: string, model: string) {
+  await spawn($, 'boss:errand', description, model)
+  await $.turn.complete(done('found it', `${description}-id`))
+}
+
+test('T1: a lane named for the task, then a reply with no agent sent, goes back once', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  expect(await finalReply($, 'saveAll now sends one request.')).toBe(LANE_SONNET)
+  expect(await finalReply($, 'saveAll now sends one request.')).toBeUndefined()
+  // The live run of 2026-12-11: the lane's message covers the triage line too.
+  await ask($, 'm2', GO_SONNET)
+  expect(await finalReply($, 'triage: errand — no edit made; saveAll already batches.')).toBe(LANE_SONNET)
+  for (const prompt of ['/boss two haiku errands: count the callers of saveAll', '/boss use a haiku errand to list the routes', '/boss Use Haiku for the typo.']) {
+    await ask($, prompt, prompt)
+    expect([prompt, await finalReply($, 'Done.')]).toEqual([prompt, LANE_HAIKU])
+  }
+})
+
+test('T2: a builder or errand sent this turn on the named model settles the lane; another model does not', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  await errand($, 'Check saveAll', 'sonnet')
+  expect(await finalReply($, 'triage: errand — saveAll already batches.')).toBeUndefined()
+  await ask($, 'm2', GO_SONNET)
+  await errand($, 'Check saveAll again', 'opus')
+  expect(await finalReply($, 'saveAll already batches.')).toBe(LANE_SONNET)
+})
+
+test('T3: "ask fable", "no fable", a lane only excluded or asked about never forces a dispatch', async ($, on) => {
+  boss(on)
+  const prompts = ['/boss ask fable whether the cache plan holds', '/boss no fable, fix the typo', '/boss no haiku errands, fix the typo', "/boss don't use opus, fix the typo", '/boss should I use sonnet for this?', '/boss fix `use sonnet` in the docs']
+  for (const prompt of prompts) {
+    const told = await ask($, prompt, prompt)
+    expect([prompt, told.some(line => line.includes('the person named')), await finalReply($, 'Fixed.')]).toEqual([prompt, false, undefined])
+  }
+})
+
+test('T4: a named lane may ask the person first; an answered picker or a trailing offer is no ask', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  expect(await finalReply($, '1. Keep the old route? — I\'d pick yes\nReply "go" to take my picks.')).toBeUndefined()
+  await ask($, 'm2', GO_SONNET)
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Keep the old route?' }] } as never)
+  expect(await finalReply($, 'Done.')).toBe(LANE_SONNET)
+  await ask($, 'm3', GO_SONNET)
+  expect(await finalReply($, 'Two files define saveAll. Which one do you mean, store.js or db.js?')).toBeUndefined()
+  await ask($, 'm4', GO_SONNET)
+  expect(await finalReply($, 'saveAll already batches. Want me to send sonnet to confirm?')).toBe(LANE_SONNET)
+})
+
+test('T5: an unquoted triage line that promises an agent, with none sent, goes back once, lane or not', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', '/boss tidy the readme')
+  expect(await finalReply($, 'triage: errand — looked it up myself.\nThe readme is fine.')).toBe(NO_AGENT)
+  expect(await finalReply($, 'triage: errand — looked it up myself.')).toBeUndefined()
+  await ask($, 'm2', 'and the docs?')
+  expect(await finalReply($, 'Docs fixed.\n**triage: dispatch** — touches two files')).toBe(NO_AGENT)
+  await ask($, 'm3', 'and the changelog?')
+  expect(await finalReply($, 'triage: inline — changelog fixed.')).toBeUndefined()
+  await ask($, 'm4', 'what does the opening line look like?')
+  expect(await finalReply($, 'Like this:\n```\ntriage: errand — read-only lookup\n```\nand `triage: dispatch` for a build.')).toBeUndefined()
+  await ask($, 'm5', 'and the license?')
+  await errand($, 'Look up', 'haiku')
+  expect(await finalReply($, 'triage: errand — the license is MIT.')).toBeUndefined()
+})
+
+test('T6: one send-back a turn; a notice neither re-fires it nor clears it; the next prompt inherits no lane and no credit', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  expect(await finalReply($, 'triage: errand — done.')).toBe(LANE_SONNET)
+  expect((await $.classic.Stop({ stop_hook_active: true, last_assistant_message: 'triage: errand — done.' })).block).toBeUndefined()
+  expect(await finalReply($, 'Done.')).toBeUndefined()
+  // An agent-finished notice turn: the spent lane is not sent back again.
+  await systemPrompt($)
+  await begin($, 'n1', 'Agent "x" finished')
+  expect(await finalReply($, 'Done.')).toBeUndefined()
+  // The next prompt names no lane: nothing owed.
+  await ask($, 'm2', 'thanks')
+  expect(await finalReply($, 'You are welcome.')).toBeUndefined()
+  // A lane settled by a background errand stays settled through its notice.
+  await ask($, 'm3', GO_SONNET)
+  await spawn($, 'boss:errand', 'Check saveAll', 'sonnet')
+  expect(await finalReply($, 'Sent sonnet to check saveAll.')).toBeUndefined()
+  await $.turn.complete(done('found it', 'Check saveAll-id'))
+  await systemPrompt($)
+  await begin($, 'n2', 'Agent "Check saveAll" finished')
+  expect(await finalReply($, 'saveAll already batches.')).toBeUndefined()
+  // The agent sent for the last prompt is no credit for this one.
+  await ask($, 'm4', GO_SONNET)
+  expect(await finalReply($, 'Done.')).toBe(LANE_SONNET)
+  await ask($, 'm5', 'and saveOne?')
+  expect(await finalReply($, 'triage: errand — saveOne batches too.')).toBe(NO_AGENT)
+})
+
+test('T7: haiku named for a diagnosis is settled by the sonnet errand it switched to', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', '/boss use haiku: find why the login test fails')
+  await errand($, 'Find the cause', 'sonnet')
+  expect(await finalReply($, 'Haiku is unreliable for diagnosis, so sonnet looked: the token expired.')).toBeUndefined()
+})
+
+test('T8: a session boss never ran in gets no lane line and is never sent back', async ($, on) => {
+  boss(on)
+  expect(await ask($, 'm1', 'use sonnet: fix the typo')).toEqual([])
+  expect(await looked($)).toEqual([])
+  expect(await looked($)).toEqual([])
+  expect(await looked($)).toEqual([])
+  expect(await finalReply($, 'Fixed.')).toBeUndefined()
+  expect(await finalReply($, 'triage: errand — fixed.')).toBeUndefined()
+})
+
+test('T9: a named lane is told at the prompt, beside the opening-lines reminder', async ($, on) => {
+  boss(on)
+  expect(await ask($, 'm1', GO_SONNET)).toContain(NAMED_SONNET)
+  expect(await ask($, 'm2', '/boss tidy the readme')).not.toContain(NAMED_SONNET)
+  // A notice is no message of the person's: no lane line.
+  expect(((await systemPrompt($)).additionalContext ?? []).some(line => line.includes('the person named'))).toBe(false)
+})
+
+test('T10: the third main-session read that ran gets one reminder; a refused call or an agent\'s read is no read', async ($, on) => {
+  boss(on, e => (e.file_path === '/repo/secret.env' ? { deny: 'refused' } : { result: {} }))
+  await ask($, 'm1', GO_SONNET)
+  expect(await looked($)).toEqual([])
+  expect(await looked($, '/repo/secret.env')).toEqual([])
+  expect((await $.tool.call({ tool: 'Grep', pattern: 'saveAll', agentId: 'other-id' } as never)).context ?? []).toEqual([])
+  expect((await $.tool.call({ tool: 'Grep', pattern: 'saveAll' } as never)).context ?? []).toEqual([])
+  expect((await $.tool.call({ tool: 'Bash', command: 'grep -n saveAll store.js' } as never)).context).toEqual([READS_SONNET])
+  expect(await looked($)).toEqual([])
+  // A new prompt naming the lane counts from zero again.
+  await ask($, 'm2', GO_SONNET)
+  expect(await looked($)).toEqual([])
+  expect(await looked($)).toEqual([])
+  expect(await looked($)).toEqual([READS_SONNET])
+})
+
+test('T11: an agent sent after two reads silences the reminder and the send-back', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  await looked($)
+  await looked($)
+  await errand($, 'Check saveAll', 'sonnet')
+  expect(await looked($)).toEqual([])
+  expect(await finalReply($, 'saveAll already batches.')).toBeUndefined()
+})
+
+test('T12: a refused builder, a plan critic or an inspector is no dispatch for the lane', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  const refused = await $.agent.spawn({
+    tool_use_id: 't-no-repo',
+    prompt: 'GOAL: batch saveAll',
+    description: 'No repo',
+    subagentType: 'boss:builder',
+    model: 'sonnet',
+    provider: { plugin: 'boss', tier: 'user' },
+    parentModel: 'claude-opus',
+    background: false,
+    fork: false,
+  })
+  expect((refused as { deny?: string }).deny).toBe('boss-live: add REPO: <absolute path> to the brief')
+  await spawn($, 'boss:fable-advisor', 'Check the plan', 'fable')
+  await $.turn.complete(done('plan holds', 'Check the plan-id'))
+  await spawn($, 'boss:inspector', 'Check saveAll', 'sonnet')
+  await $.turn.complete(done('VERDICT: PASS', 'Check saveAll-id'))
+  expect(await finalReply($, 'saveAll already batches.')).toBe(LANE_SONNET)
+})
+
+test('T13: a boss agent\'s own reply is never sent back for a lane or a triage line', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  expect((await $.classic.Stop({ agent_id: 'Check saveAll-id', stop_hook_active: false, last_assistant_message: 'triage: errand — done.' })).block).toBeUndefined()
+})
+
+// The model the prompt hook told the main model the person named; null when it told none.
+const namedIn = (told: string[]) => told.map(line => /^Boss: the person named (\w+) for this task\. Print/.exec(line)?.[1]).find(one => one !== undefined) ?? null
+
+test('T14: a lane is named only by a command for this task: never a mention, a standing preference, a quote or "inline"', async ($, on) => {
+  boss(on)
+  const want: [string | null, string][] = [
+    ['sonnet', GO_SONNET],
+    ['haiku', '/boss two haiku errands: count the callers of saveAll'],
+    ['haiku', '/boss use a haiku errand to list the routes'],
+    ['haiku', '/boss Use Haiku for the typo.'],
+    ['haiku', '/boss use haiku: find why the login test fails'],
+    ['sonnet', 'use sonnet: fix the typo'],
+    [null, '/boss ask fable whether the cache plan holds'],
+    [null, '/boss no fable, fix the typo'],
+    [null, '/boss no haiku errands, fix the typo'],
+    [null, "/boss don't use opus, fix the typo"],
+    [null, '/boss should I use sonnet for this?'],
+    [null, '/boss fix `use sonnet` in the docs'],
+    [null, '/boss tidy the readme'],
+    ['sonnet', '/boss use sonnet: why does the login test fail?'],
+    ['sonnet', '/boss use sonnet: why does login fail? just go'],
+    [null, '/boss change the errand lane to use haiku by default'],
+    [null, '/boss the README says to use opus for builders; make it say sonnet'],
+    [null, '/boss a haiku builder left stray files, tighten the brief'],
+    [null, '/boss no need to use opus here, fix the typo'],
+    [null, '/boss I told you not to use opus. fix the typo'],
+    ['sonnet', '/boss rather than use opus, use sonnet for this'],
+    [null, 'I think we should use sonnet for builders going forward. Thoughts?'],
+    [null, '/boss make the summarizer use haiku instead of sonnet'],
+    [null, 'use sonnet from now on'],
+    ['sonnet', '/boss fix the typo, use sonnet'],
+    ['sonnet', "/boss don't use opus, use sonnet"],
+    [null, '/boss add a sonnet errand lane to agents/'],
+    [null, '/boss we use opus 4.7 in prod; bump the model id in config.ts'],
+    ['opus', '/boss use opus-deep for the migration'],
+    ['sonnet', '/boss please use the sonnet builder'],
+    ['haiku', '/boss send two haiku errands to count callers and list routes'],
+    ['sonnet', '/boss:boss use sonnet: fix the footer'],
+    [null, '/boss the guide says "use opus: fix it"; reword that line'],
+    [null, '/boss the guide says “use opus for builders”, reword it'],
+    [null, '/boss use sonnet: fix the footer. Keep it inline.'],
+    [null, '/boss use sonnet, do it inline'],
+    ['sonnet', '/boss use sonnet: fix the inline style bug'],
+    ['sonnet', '/boss fix the typo\nuse sonnet'],
+    ['haiku', '/boss so use haiku for the lookup'],
+  ]
+  const got: [string | null, string][] = []
+  for (const [, prompt] of want) got.push([namedIn(await ask($, prompt, prompt)), prompt])
+  expect(got).toEqual(want)
+})
+
+test('T15: only a dispatch on the named model settles the lane, one per agent named; a resume counts as the agent it wakes', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  await errand($, 'Check saveAll', 'opus')
+  expect(await finalReply($, 'saveAll already batches.')).toBe(LANE_SONNET)
+  await ask($, 'm2', '/boss two haiku errands: count the callers of saveAll')
+  await errand($, 'Count callers', 'haiku')
+  expect(await finalReply($, 'Three callers.')).toBe(LANE_HAIKU_HALF)
+  // Haiku named: sonnet or opus may stand in (SKILL.md swaps haiku out for a diagnosis).
+  await ask($, 'm3', '/boss two haiku errands: count the callers of saveAll')
+  await errand($, 'Count a', 'haiku')
+  await errand($, 'Count b', 'opus')
+  expect(await finalReply($, 'Three callers.')).toBeUndefined()
+  // No model in the call: the one the host ran it on (sonnet here).
+  await ask($, 'm4', GO_SONNET)
+  await spawn($, 'boss:errand', 'Look default')
+  expect(await finalReply($, 'saveAll already batches.')).toBeUndefined()
+  // A resume is credited by the agent it wakes, never by the type the call names.
+  await inspected($, 'Check it', 'VERDICT: PASS')
+  await ask($, 'm5', GO_SONNET)
+  await resume($, 'boss:errand', 'Check it', 'Look again')
+  expect(await finalReply($, 'saveAll already batches.')).toBe(LANE_SONNET)
+  await ask($, 'm6', GO_SONNET)
+  await resume($, 'boss:inspector', 'Look default', 'Look again')
+  expect(await finalReply($, 'saveAll already batches.')).toBeUndefined()
+})
+
+test('T16: a Codex build launched is a dispatch for the triage line, never for a named Claude lane', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', '/boss tidy the readme')
+  await $.tool.call({ tool: 'Bash', command: `${COMPANION} task --write --cwd /repo "tidy the readme"` } as never)
+  expect(await finalReply($, 'triage: dispatch — Codex tidies the readme.')).toBeUndefined()
+  await ask($, 'm2', 'and the docs?')
+  await $.tool.call({ tool: 'Bash', command: `${COMPANION} task --cwd /repo "review the docs"` } as never)
+  expect(await finalReply($, 'triage: dispatch — Codex reviews the docs.')).toBe(NO_AGENT)
+  await ask($, 'm3', GO_SONNET)
+  await $.tool.call({ tool: 'Bash', command: `${COMPANION} task --write --cwd /repo "batch saveAll"` } as never)
+  expect(await finalReply($, 'Codex is on it.')).toBe(LANE_SONNET)
+})
+
+test('T17: only a reply that itself asks, or a picker still open, waits; an answered picker or an offer owes the lane', async ($, on) => {
+  let during: string | undefined = 'not asked'
+  boss(on, async e => {
+    if (e.tool === 'AskUserQuestion') during = await finalReply($, 'Done.')
+    return { result: {} }
+  })
+  await ask($, 'm1', GO_SONNET)
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Keep the old route?' }] } as never)
+  expect(during).toBeUndefined()
+  expect(await finalReply($, 'Done.')).toBe(LANE_SONNET)
+  for (const offer of ['saveAll already batches. Should I send sonnet to confirm?', 'saveAll already batches. Do you want a sonnet check?', 'saveAll already batches. Anything else?']) {
+    await ask($, offer, GO_SONNET)
+    expect([offer, await finalReply($, offer)]).toEqual([offer, LANE_SONNET])
+  }
+  await ask($, 'm3', GO_SONNET)
+  expect(await finalReply($, 'Two files define saveAll.\n1. Which one, store.js or db.js?\nI start once you answer.')).toBeUndefined()
+})
+
+test('T18: a lane carries through the person\'s answer to boss\'s question, unless they say inline or it was sent', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', '/boss use sonnet: fix the save bug')
+  expect(await finalReply($, 'Two files save. Which one, store.js or db.js?')).toBeUndefined()
+  expect(await ask($, 'm2', 'store.js')).toContain(NAMED_SONNET)
+  expect(await finalReply($, 'Fixed store.js.')).toBe(LANE_SONNET)
+  await ask($, 'm3', '/boss use sonnet: fix the save bug')
+  expect(await finalReply($, 'Which one, store.js or db.js?')).toBeUndefined()
+  await ask($, 'm4', 'store.js, do it inline')
+  expect(await finalReply($, 'Fixed store.js.')).toBeUndefined()
+  await ask($, 'm5', '/boss use sonnet: fix the save bug')
+  await errand($, 'Find the bug', 'sonnet')
+  expect(await finalReply($, 'Two files save. Which one, store.js or db.js?')).toBeUndefined()
+  await ask($, 'm6', 'store.js')
+  expect(await finalReply($, 'Fixed store.js.')).toBeUndefined()
+  // A boss agent's question is not the main session's: it passes no lane on.
+  await ask($, 'm7', '/boss use sonnet: fix the save bug')
+  await errand($, 'Find it', 'sonnet')
+  await $.classic.Stop({ agent_id: 'Find it-id', stop_hook_active: false, last_assistant_message: 'Which file?' })
+  expect(await finalReply($, 'Fixed it.')).toBeUndefined()
+  await ask($, 'm8', 'thanks')
+  expect(await finalReply($, 'You are welcome.')).toBeUndefined()
+})
+
+test('T19: a triage line in an indented code block, or split over two lines, promises nothing', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', '/boss how does the opening line look?')
+  expect(await finalReply($, 'Like this:\n\n    triage: errand — read-only lookup\n\nThat is all.')).toBeUndefined()
+  await ask($, 'm2', 'and with a tab?')
+  expect(await finalReply($, 'Like this:\n\n\ttriage: dispatch — touches auth\n\nThat is all.')).toBeUndefined()
+  await ask($, 'm3', 'and the word after it?')
+  expect(await finalReply($, 'The opening line:\ntriage:\nerrand or dispatch follows on that line.')).toBeUndefined()
+  await ask($, 'm4', '/boss tidy the readme')
+  expect(await finalReply($, '   triage: errand — looked it up myself.')).toBe(NO_AGENT)
+})
+
+test('T20: a reminder sent back once for a task is not sent again after a notice, as a lane or a triage line', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  expect(await finalReply($, 'triage: errand — done.')).toBe(LANE_SONNET)
+  await systemPrompt($)
+  await begin($, 'n1', 'Agent "x" finished')
+  expect(await finalReply($, 'triage: errand — done.')).toBeUndefined()
+  await ask($, 'm2', '/boss tidy the readme')
+  expect(await finalReply($, 'triage: errand — looked myself.')).toBe(NO_AGENT)
+  await systemPrompt($)
+  await begin($, 'n2', 'Agent "x" finished')
+  expect(await finalReply($, 'triage: errand — looked myself.')).toBeUndefined()
+  // The person's next message is a new task: its own reminder may go.
+  await ask($, 'm3', 'and the docs?')
+  expect(await finalReply($, 'triage: errand — looked myself.')).toBe(NO_AGENT)
+})
+
+const BASELINE = 'B="/private/tmp/claude-501/s/base-$$"; git diff HEAD > "$B"; git ls-files -o --exclude-standard -z | xargs -0 shasum -- >> "$B"; shasum < "$B"'
+test('T21: only project reads count toward the read reminder: no memory or scratch file, no git, no check run', async ($, on) => {
+  boss(on)
+  const call = async (e: object) => (await $.tool.call(e as never)).context ?? []
+  await ask($, 'm1', GO_SONNET)
+  expect(await looked($)).toEqual([])
+  expect(await looked($, `${MEM}/MEMORY.md`)).toEqual([])
+  expect(await looked($, '/private/tmp/claude-501/s/notes.md')).toEqual([])
+  expect(await call({ tool: 'Grep', pattern: 'saveAll', path: '/home/me/.claude/plugins' })).toEqual([])
+  expect(await call({ tool: 'Bash', command: 'cat store.js | grep saveAll' })).toEqual([])
+  expect(await call({ tool: 'Bash', command: BASELINE })).toEqual([])
+  expect(await call({ tool: 'Bash', command: 'git rev-parse HEAD' })).toEqual([])
+  expect(await call({ tool: 'Bash', command: 'node test.js' })).toEqual([])
+  expect(await looked($)).toEqual([READS_SONNET])
+})
+
+test('T22: a boss session stored before the lane checks keeps its checks on', async ($, on) => {
+  boss(on)
+  // What the version before them stored, read until the first write lands on it.
+  let isStored = true
+  on('state.set', (_, e, next) => {
+    if (e.key === 'learn') isStored = false
+    return next(e)
+  })
+  on('state.get', (_, e, next) =>
+    e.key === 'learn' && isStored ? { value: { value: { shape: 'learn-1', value: { isBoss: true, asked: false, wroteMemory: false, blocked: false } }, version: 0 } } : next(e),
+  )
+  await ask($, 'm1', 'use sonnet: fix the typo')
+  expect(await finalReply($, 'Fixed.')).toBe(LANE_SONNET)
+})

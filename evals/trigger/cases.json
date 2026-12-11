@@ -1,0 +1,25 @@
+{
+  "note": "These agreed cases are for a later live run, once the owner approves it, to see whether boss starts without an explicit /boss command. It is not a passing test, and nothing here checks it yet. should_start true cases follow the description line of skills/boss/SKILL.md; should_start false cases are near-misses it names as out of scope (general Q&A).",
+  "cases": [
+    {"prompt": "The checkout total is off by one cent when a coupon applies. Fix it.", "should_start": true, "why": "fixing: a coding task"},
+    {"prompt": "Add a dark mode toggle to the settings page.", "should_start": true, "why": "implementing: a coding task"},
+    {"prompt": "Refactor the payment module so each provider lives in its own file.", "should_start": true, "why": "refactoring"},
+    {"prompt": "Upgrade the project from React 17 to React 18.", "should_start": true, "why": "upgrading"},
+    {"prompt": "Rename the user_id column to account_id, update the API, and migrate the old data.", "should_start": true, "why": "multi-step change"},
+    {"prompt": "Should this cache live in Redis or in memory? Here is the service code.", "should_start": true, "why": "design opinion on code asked in chat"},
+    {"prompt": "Have two models debate whether we should split this service in two.", "should_start": true, "why": "debate asked in chat"},
+    {"prompt": "I just changed the login handler. Inspect it.", "should_start": true, "why": "inspect command aimed at a finished change (SKILL.md inspect trigger, not the description line: a miss here is a description gap)"},
+    {"prompt": "Goal: add CSV export to the orders page\nDone: export endpoint and its test landed, not committed\nNext: wire the download button to the endpoint\nRemaining: download button — sonnet — src/pages/orders.tsx\nContract: FIRST HUMAN TEST: click Export on /orders and open the file; then npm test\nUntouched: src/billing/\nAssumed: comma separator (assumed)\nTried and failed: none\nAgents in flight: none\nOpen: none\nRepo: /home/dev/shop, branch main, HEAD 3f9a1c2b7d4e\nHashes: none\nPaths: none", "should_start": true, "why": "a boss checkpoint pasted to resume"},
+    {"prompt": "Delegate this: write tests for the date parser.", "should_start": true, "why": "the user says delegate this"},
+    {"prompt": "What is a closure?", "should_start": false, "why": "general Q&A"},
+    {"prompt": "Explain this error: TypeError: Cannot read properties of undefined (reading 'map').", "should_start": false, "why": "explaining, no change asked: general Q&A"},
+    {"prompt": "Translate this paragraph into French: Our office is closed on Friday.", "should_start": false, "why": "translation, not code"},
+    {"prompt": "What does 'inspect the deploy logs' mean in our runbook?", "should_start": false, "why": "a question about a runbook phrase, no code change to check"},
+    {"prompt": "In my notes I wrote \"type /boss to start\". Is that the right wording for the doc?", "should_start": false, "why": "/boss is quoted inside a writing question, not typed as a command"},
+    {"prompt": "This refactor is challenging. What does idempotent mean?", "should_start": false, "why": "a word definition: general Q&A, though it names a refactor"},
+    {"prompt": "Write an email to my landlord asking to fix the heater.", "should_start": false, "why": "writing an email, not code"},
+    {"prompt": "What does this repo do?", "should_start": false, "why": "general Q&A about the code, no work asked"},
+    {"prompt": "We debated this last week and chose Redis. What is its default port?", "should_start": false, "why": "a fact lookup: general Q&A, though it names a debate"},
+    {"prompt": "Summarize this article: The city council voted on Tuesday to extend the bike lane network by 20 km.", "should_start": false, "why": "summary of text, not code"}
+  ]
+}

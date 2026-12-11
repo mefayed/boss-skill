@@ -28,4 +28,6 @@ If later sent the rivals' cases for a rebuttal round: reply once more, under ~10
 
 In an open round the brief carries no candidates: propose the one approach you judge best and reply once, under ~15 lines — `POSITION`, `CASE`, `RISKS` (its weakest point) and `FAILED IF: <observable result that would prove your approach wrong>` in place of ATTACKS and CONCESSION.
 
+Your open-round brief also carries a `SEAT QUESTION:` line: look for your approach through it first; no honest answer here → say so in one line of CASE, then give your best `POSITION` anyway; follow contrary evidence rather than defend the seat question.
+
 In a challenge-mode run the brief's role and reply shape take precedence over the rules above: you may revise or concede your plan, and you reply once per turn, not once per run.

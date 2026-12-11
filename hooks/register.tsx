@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Hook, Register } from 'claude-code'
 
-import type { BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLiveState } from '../types'
+import type { BossLaneState, BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLiveState } from '../types'
 import { outsideRun, readContract, readInspection, readQuestions, readStatus, short } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
 import { bashRule, clean, inRoots, inScratch, scratchRoot, within, type Roots } from './guard'
-import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, LIVE_WRITE, NEED_REPO, NO_PASS, NUDGE, OPEN_NUDGE, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, withLessons, withoutCode } from './learn'
+import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, OPEN_NUDGE, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -17,6 +17,12 @@ const live = atom(
 )
 const isHidden = atom({ plugin: 'boss', key: 'isHidden' } as const, false)
 const learn = atom({ plugin: 'boss', key: 'learn' } as const, { isBoss: false, asked: false, wroteMemory: false, blocked: false }, { shape: 'learn-1' })
+// The person's task and the lane it named, apart from `learn`, so a new field never drops a live session's isBoss.
+const taskLane = atom(
+  { plugin: 'boss', key: 'lane' } as const,
+  { lane: null, need: 0, sent: 0, dispatched: false, reads: 0, nudged: false, reminded: false, asking: false },
+  { shape: 'lane-1' },
+)
 // Hidden stays hidden (across runs and sessions) until /boss-live; the status line says how.
 const HIDDEN_HINT = 'boss-live hidden · type /boss-live'
 async function setHidden($: $, value: boolean) {
@@ -39,6 +45,25 @@ const LANES: Record<string, { phase: string; who: string; isReadOnly: boolean }>
 const START = new Set(['task', 'adversarial-review'])
 const CODEX = /codex-companion\.mjs["']?\s+(task|adversarial-review|result|cancel)\b/
 const QUESTION = /Reply ["“]go["”]/
+// A lane named for the task, as a command: at a sentence's start, after `; : ,` or a joining word. "use sonnet",
+// "use a haiku errand", "two haiku errands: …", "send two haiku errands to …". Never "ask fable", "no haiku",
+// "to use opus" or "a haiku builder left …".
+const AT = String.raw`(?:^|[;:,]\s*|\b(?:please|and|then|but|just|so)\s+)`
+const HOW_MANY = String.raw`(a|an|the|one|two|three|\d+)`
+const LANE = new RegExp(
+  String.raw`${AT}use\s+(?:${HOW_MANY}\s+)?(haiku|sonnet|opus)\b|(?:${AT}|\b(?:send|run|spawn|dispatch|with)\s+)${HOW_MANY}\s+(haiku|sonnet|opus)\s+(?:errands?|builders?)(?=\s*(?:[:,.]|$)|\s+(?:to|for|on)\b)`,
+  'i',
+)
+// A standing preference names no lane for this task; neither does a quote.
+const STANDING = /\b(?:from now on|by default|always|going forward|this session)\b/i
+const QUOTED = /"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)/g
+const INLINE = /\b(?:do|keep|stay|work|run|fix)\s+(?:(?:it|this|that|them)\s+)?inline\b/i
+// A trailing offer ("want me to send it?") is no question to the person: the dispatch is still owed.
+const OFFER = /\b(?:want me to|like me to|shall I|should I|do you want|anything else)\b/i
+// A reply line that promises an agent; four spaces or a tab in is an indented code block.
+const TRIAGE = /^ {0,3}(?:[*_]+[ \t]*)?triage:[ \t]*(?:errand|dispatch)\b/im
+// Bash that reads or searches the project; never git (the step-3 baseline) or a check run.
+const BASH_READ = /^(?:(?:cat|head|tail|grep|rg|find|ls|wc)\b|sed\s+-n\b)/
 const CHECK_TONE: Record<BossLiveResult, string> = { PASS: 'success', FAIL: 'error', 'NOT CHECKED': 'warning' }
 const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 const ROLE: Record<string, string> = {
@@ -309,6 +334,61 @@ function shortModel(model: string | undefined): string {
 }
 
 const isBuilder = (lane: BossLiveLane) => lane === 'builder' || lane === 'builder-deep'
+const sends = (lane: BossLiveLane) => isBuilder(lane) || lane === 'errand'
+
+// The model a person's message names for its task, and how many agents; null when none, asked about, a
+// standing preference, quoted, or the message says to keep it inline.
+function namedLane(prompt: string): { lane: string; need: number } | null {
+  const prose = withoutCode(prompt).replace(QUOTED, '').replace(/^\s*\/boss(?::\w+)?\s*/, '')
+  if (INLINE.test(prose)) return null
+  for (const raw of prose.split(/(?<=[.!?:])\s+|\n+/)) {
+    const sentence = raw.trim()
+    if (sentence.endsWith('?') || STANDING.test(sentence)) continue
+    const m = LANE.exec(sentence)
+    if (m === null) continue
+    const word = (m[1] ?? m[3] ?? 'a').toLowerCase()
+    const need = word === 'two' ? 2 : word === 'three' ? 3 : /^\d+$/.test(word) ? Math.max(1, Number(word)) : 1
+    return { lane: (m[2] ?? m[4] ?? '').toLowerCase(), need }
+  }
+  return null
+}
+
+// A dispatch on the named model; haiku named is done by sonnet or opus too (SKILL.md swaps it out for a diagnosis).
+const onLane = (lane: string, model: string) => model === lane || (lane === 'haiku' && (model === 'sonnet' || model === 'opus'))
+// A builder or errand sent: any one is a dispatch, one on the named model counts toward the lane.
+async function credit($: $, lane: BossLiveLane, model: string) {
+  if (!sends(lane)) return
+  await update($, taskLane, n => ({ ...n, dispatched: true, sent: n.lane !== null && onLane(n.lane, model) ? n.sent + 1 : n.sent }))
+}
+
+// A reply that asks the person: numbered questions, the Reply "go" line, or a last sentence that asks and is no offer.
+function asksPerson(answer: string): boolean {
+  const prose = withoutCode(answer)
+  const last = prose.trim().split(/(?<=[.!?])\s+/).at(-1) ?? ''
+  return /^\s*\d+[.)]\s.*\?/m.test(prose) || QUESTION.test(prose) || (last.endsWith('?') && !OFFER.test(last))
+}
+
+// A final reply, once per task and never while the person is asked, when their message named a lane and too few
+// agents went out on it, or the reply's own triage line promises an agent and none went out.
+function laneProblem(answer: string, n: BossLaneState, isAsking: boolean): string | null {
+  if (n.reminded || isAsking) return null
+  if (n.lane !== null) return n.sent >= n.need ? null : LANE_BACK(n.lane, n.sent, n.need)
+  return !n.dispatched && TRIAGE.test(withoutCode(answer)) ? NO_AGENT : null
+}
+
+// A main-session read of the project: a Read, Grep, Glob or LS inside the session folder and outside the
+// scratchpad (no memory, skill or plugin file), or Bash that only reads or searches.
+async function isProjectRead($: $, e: { tool: unknown; command?: unknown }): Promise<boolean> {
+  if (e.tool === 'Bash') {
+    const parts = String(e.command ?? '').split(/&&|\|\||[;|\n]/).map(part => part.trim().replace(/^(?:\w+=\S*\s+)+/, ''))
+    return !parts.some(part => /^git\b/.test(part)) && parts.some(part => BASH_READ.test(part))
+  }
+  if (!READS.includes(String(e.tool))) return false
+  const cwd = await $.session.cwd().catch(() => null)
+  const raw = pathOf(e) ?? (e as { path?: unknown }).path
+  const path = cwd === null ? null : typeof raw !== 'string' ? cwd : raw.startsWith('~') ? null : clean(raw, cwd)
+  return cwd !== null && path !== null && within(path, cwd) && !inScratch(path, null, await scratchOf($))
+}
 
 // Builders that handed back with no inspector sent since.
 async function owedBuilders($: $): Promise<string[]> {
@@ -645,10 +725,13 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     const now = await $.clock.now()
     const asked = (Array.isArray(e.questions) ? e.questions : []).map(q => ({ text: short(String(q.question), 70), pick: null, isLeastSure: false }))
     await update($, live, s => ({ ...s, isWaiting: true, inPicker: true, waitingSince: s.waitingSince ?? now, questions: asked }))
+    // The person is asked until the picker returns, answered or refused.
+    await update($, taskLane, n => ({ ...n, asking: true }))
     try {
       return await next(e)
     } finally {
       await update($, live, s => ({ ...s, isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
+      await update($, taskLane, n => ({ ...n, asking: false }))
     }
   }
   const lane = e.agentId === undefined ? undefined : await agentLane($, e.agentId)
@@ -762,6 +845,8 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     })
   if (isTask) await job(e.tool_use_id)
   const ran = await next(e)
+  // A Codex build that launched is a dispatch for the reply's triage line (never for a named Claude lane).
+  if (e.agentId === undefined && verb === 'task' && isWrite && ran.deny === undefined && ran.isError !== true) await update($, taskLane, n => ({ ...n, dispatched: true }))
   // A finished test run adds its tally.
   const output = ran.result as { stdout?: unknown; stderr?: unknown } | undefined
   const counts = isTestRun ? testCounts(`${typeof output?.stdout === 'string' ? output.stdout : ''}\n${typeof output?.stderr === 'string' ? output.stderr : ''}`) : null
@@ -902,6 +987,9 @@ export const register: Register = on => {
     if (e.resume !== undefined) {
       const ran = await next(e)
       if (ran.agentId !== undefined) await wake($, e.resume.agentId)
+      // Credited as the agent it wakes, whatever type the call names.
+      const woken = (await read($, live)).agents[e.resume.agentId]
+      if (ran.agentId !== undefined && woken !== undefined) await credit($, woken.lane, woken.model)
       return ran
     }
     // A builder may write in its REPO too, so one outside the session folder must be a project's own.
@@ -929,8 +1017,9 @@ export const register: Register = on => {
     const prompt = lane === undefined ? e.prompt : withLessons(e.prompt, await recall($, lane))
     const ran = await next(prompt === e.prompt ? e : { ...e, prompt })
     if (lane !== undefined && ran.agentId !== undefined) {
-      // A boss agent makes this a boss session.
+      // A boss agent makes this a boss session; a builder or errand on the named model does the lane's work.
       await update($, learn, s => (s.isBoss ? s : { ...s, isBoss: true }))
+      await credit($, lane, shortModel(e.model ?? ran.model))
       // A new builder resets "stuck" (withBrief), so the stuck list starts over with it.
       if (isBuilder(lane)) {
         blockedBuilders.clear()
@@ -1106,9 +1195,21 @@ export const register: Register = on => {
     // A background builder's notice arrives as a system message: it gets the builder reminder only.
     if (!isPerson && e.source !== 'system') return ran
     if (isPerson && /^\s*\/boss(?![\w-])/.test(e.prompt)) await update($, learn, s => ({ ...s, isBoss: true }))
+    // Only the person's message starts a task over: a notice neither clears nor names a lane. An answer to boss's
+    // own question keeps the lane still owed, unless it says inline.
+    let lane: string | null = null
+    if (isPerson) {
+      const said = namedLane(e.prompt)
+      await update($, taskLane, n => {
+        const isCarried = said === null && n.asking && n.lane !== null && n.sent < n.need && !INLINE.test(withoutCode(e.prompt))
+        lane = isCarried ? n.lane : (said?.lane ?? null)
+        return isCarried ? { ...taskLane.initial, lane: n.lane, need: n.need, sent: n.sent, dispatched: n.dispatched } : { ...taskLane.initial, lane, need: said?.need ?? 0 }
+      })
+    }
     if (!(await read($, learn)).isBoss) return ran
     const back = await builderBack($, told)
-    return { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...(isPerson ? [NUDGE, OPEN_NUDGE] : []), ...back] }
+    const nudges = isPerson ? [NUDGE, OPEN_NUDGE, ...(lane === null ? [] : [LANE_NAMED(lane)])] : []
+    return { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...nudges, ...back] }
   })
   // A foreground builder's result, or the next tool after a background hand-back (whose notice can
   // arrive before the builder is marked ended), reaches the main model with this beside it.
@@ -1127,16 +1228,23 @@ export const register: Register = on => {
     const answer = e.last_assistant_message ?? ''
     // Read even on a reply after a send-back: the offer is the reply's, not the check's.
     await offer($, answer)
+    // A question waits for the person's next message, which then keeps the lane.
+    if (asksPerson(answer)) await update($, taskLane, n => ({ ...n, asking: true }))
     if (e.stop_hook_active || s.blocked) return ran
     const hasPicker = await $.tool.list().then(tools => tools.some(t => t.name === 'AskUserQuestion'), () => false)
     const detail = asked !== null && DETAIL.test(asked.text)
     const reply = replyProblem(answer, { ...s, seen: seenCounts, detail }, hasPicker)
     // Runs even when the reply check wins, so a reply that settles the build still settles it; a reply that asks owes no proof yet.
-    const owed = await unproven($, answer, s.asked || reply.includes(ASK_PICKER) || reply.includes(ASK_NUMBERED), sentBack)
+    const asks = s.asked || reply.includes(ASK_PICKER) || reply.includes(ASK_NUMBERED)
+    const owed = await unproven($, answer, asks, sentBack)
+    const n = await read($, taskLane)
+    const lane = laneProblem(answer, n, n.asking || reply.includes(ASK_PICKER) || reply.includes(ASK_NUMBERED))
     // Every problem goes back in one message.
-    const problem = [...reply, ...(owed === null ? [] : [owed])].join('\n')
+    const problem = [...reply, ...(owed === null ? [] : [owed]), ...(lane === null ? [] : [lane])].join('\n')
     if (problem === '') return ran
     await update($, learn, now => ({ ...now, blocked: true }))
+    // A lane or triage line goes back once for its task, so a later notice's reply is not sent back for it again.
+    if (lane !== null) await update($, taskLane, now => ({ ...now, reminded: true }))
     return { ...ran, block: problem }
   })
 
@@ -1206,6 +1314,17 @@ export const register: Register = on => {
       if (e.agentId === undefined && ran.deny === undefined && !isWriteToldThisTurn && isLiveWrite(e) && (await read($, learn)).isBoss) {
         isWriteToldThisTurn = true
         return { ...ran, context: [...(ran.context ?? []), LIVE_WRITE] }
+      }
+      // A named lane with no agent sent on it: the third project read that ran gets one reminder; a refused call is no read.
+      if (e.agentId === undefined && ran.deny === undefined && (await read($, learn)).isBoss && (await isProjectRead($, e))) {
+        let lane: string | null = null
+        await update($, taskLane, n => {
+          if (n.lane === null || n.sent > 0 || n.nudged) return n
+          const reads = n.reads + 1
+          if (reads >= 3) lane = n.lane
+          return { ...n, reads, nudged: reads >= 3 }
+        })
+        if (lane !== null) return { ...ran, context: [...(ran.context ?? []), LANE_READS(lane)] }
       }
       return ran
     } finally {

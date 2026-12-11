@@ -21,6 +21,16 @@ export const AFTER_COMPACT =
 // A final reply sent back once (a reminder, never a refusal): the build has no inspector PASS and the reply hides it.
 export const NO_PASS =
   "Boss: a builder's change has no inspector PASS and this reply does not say so. Send the inspector (inspect.md), or say what happened in plain words: `Not tried the way you'd use it, because <reason>. What I ran instead: <check> → <result>`, `Still failing: <what> → <result>`, or, if the inspector's own test passed and another check did not run, `I didn't check <X> because <Y>` for what did not run."
+// A lane the person named for the task ("use sonnet: …"): told at the prompt, again past two reads, and a
+// final reply with too few builders or errands sent on that model goes back once. Reminders, never refusals.
+export const LANE_NAMED = (model: string) =>
+  `Boss: the person named ${model} for this task. Print the triage line before any read; at most two quick reads, then send the ${model} lane with what you suspect in FACTS.`
+export const LANE_READS = (model: string) =>
+  `Boss: the person named ${model} for this task and you are past two reads. Send the ${model} lane now (a no-edit ask: an errand on ${model}); what you suspect, a dead end included, goes in its FACTS for it to confirm by running it.`
+export const LANE_BACK = (model: string, sent = 0, need = 1) =>
+  `Boss: the person named ${model} for this task, but ${sent === 0 ? `no ${model} agent ran` : `${sent} of the ${need} ${model} agents they named ran`}. Send the ${model} lane now with what you found in FACTS, and let it confirm or report WHY FAILED.`
+export const NO_AGENT =
+  'Boss: this reply says `triage: errand` or `triage: dispatch`, but no agent ran this turn. Those mean an agent does the work, never you: send it now.'
 export const NEED_REPO = 'boss-live: add REPO: <absolute path> to the brief'
 export const INSPECTOR_BRIEF =
   "boss-live: inspector brief needs REPO: <absolute path> and ASK: (the person's messages, verbatim, from the run file), plus SCRATCH: and the READ-ONLY line, nothing else; CONTRACT, BASELINE and REQUIRED go in the second message (inspect.md)"

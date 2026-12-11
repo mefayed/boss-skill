@@ -89,8 +89,24 @@ export type BossLearnState = {
   blocked: boolean
 }
 
+// The person's task: the model it named and how many agents, what went out for it since, and its reminders.
+export type BossLaneState = {
+  lane: string | null
+  need: number
+  // Builders or errands sent on the named model, and whether any agent (a Codex build too) went out.
+  sent: number
+  dispatched: boolean
+  // The main session's project reads, and whether the past-two-reads reminder went.
+  reads: number
+  nudged: boolean
+  // A lane or triage-line reply was already sent back for this task.
+  reminded: boolean
+  // The main session's question (an open picker, or a reply that asked) still waits for the person.
+  asking: boolean
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    boss: { live: Shaped<BossLiveState>; isHidden: boolean; learn: Shaped<BossLearnState> }
+    boss: { live: Shaped<BossLiveState>; isHidden: boolean; learn: Shaped<BossLearnState>; lane: Shaped<BossLaneState> }
   }
 }
