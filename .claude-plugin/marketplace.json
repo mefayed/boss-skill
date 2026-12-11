@@ -2,13 +2,13 @@
   "name": "boss-skill",
   "owner": { "name": "Mohamed Fayed" },
   "metadata": {
-    "description": "Boss: a Claude Code plugin that sends each coding task to the cheapest model that can do it right and reviews every diff."
+    "description": "Type a plain task. boss does the expert work behind it."
   },
   "plugins": [
     {
       "name": "boss",
       "source": "./",
-      "description": "One orchestrator, the right model for every job."
+      "description": "Type a plain task. boss does the expert work behind it."
     }
   ]
 }

@@ -1,7 +1,7 @@
 {
   "name": "boss",
   "displayName": "Boss",
-  "description": "Multi-model orchestration: a supervisor session keeps small work inline, dispatches the rest to the cheapest capable model, reviews every diff in full, and reports back compactly.",
+  "description": "Type a plain coding task. boss adds the steps an expert would add unasked, sends each part to the right model, has a fresh model try the result, and reports what it did not check.",
   "version": "2.7.0",
   "author": {
     "name": "Mohamed Fayed",
@@ -10,7 +10,7 @@
   "homepage": "https://github.com/mefayed/boss-skill",
   "repository": "https://github.com/mefayed/boss-skill",
   "license": "Apache-2.0",
-  "keywords": ["orchestration", "multi-agent", "subagents", "model-routing", "code-review", "debate", "codex"],
+  "keywords": ["code-quality", "testing", "code-review", "model-routing", "subagents", "debate", "codex"],
   "icon": "./assets/logo.png",
   "types": "./types/index.d.ts",
   "documentationUrl": "https://github.com/mefayed/boss-skill#readme",
