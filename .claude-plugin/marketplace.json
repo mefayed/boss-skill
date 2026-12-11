@@ -8,7 +8,7 @@
     {
       "name": "boss",
       "source": "./",
-      "version": "2.1.4",
+      "version": "2.1.5",
       "description": "Type a plain task. boss does the expert work behind it."
     }
   ]

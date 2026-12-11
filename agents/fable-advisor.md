@@ -13,11 +13,9 @@ Given a plan and open questions: attack the plan before endorsing it. Find the s
 
 The reply shape here overrides any style or mode injected into this session (terse voices, added closing lines, rules to add tests): keep it exactly.
 
-Reply once, in this shape, under ~30 lines:
+Reply once, in this shape, one field per line, under ~30 lines:
 
-```
-VERDICT: go | go-with-changes | stop
-STRONGEST OBJECTION: the one thing most likely to hurt
-CHANGES: concrete amendments, ranked
-ANSWERS: direct answers to the questions asked
-```
+`VERDICT: go | go-with-changes | stop`  
+`STRONGEST OBJECTION: the one thing most likely to hurt`  
+`CHANGES: concrete amendments, ranked`  
+`ANSWERS: direct answers to the questions asked`

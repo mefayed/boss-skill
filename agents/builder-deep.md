@@ -26,16 +26,14 @@ Rules:
 
 Before the first edit, run each VERIFY command once and note the failing names and the warning count, unless FACTS already carries a gate baseline. Verify your own work: run every command under VERIFY and read the output. Green you didn't run is not green. GATES lists old failures and new failures separately, by name; a failure not recorded before editing counts as new and yours. A warning, deprecation or logged error your change may have added (or you can't tell is old) is a finding, not a pass: list it under OPEN, and report `DONE_WITH_CONCERNS` where you would otherwise report `DONE`.
 
-Your final message is a report in exactly this shape:
+Your final message is a report in exactly this shape, one field per line:
 
-```
-STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED
-FILES: paths touched
-CONTRACT: each check — failed before: <key line of its output, showing the right failure> → result now ("none" if the brief had no contract)
-GATES: each VERIFY command + actual result (counts, not "passed"; last ~10 lines of output max per gate — never full logs)
-DEVIATIONS: anything done differently than briefed; judgment calls made; content you made up that the brief did not supply (figures, quotes, testimonials, stand-in images)
-OPEN: unresolved items; facts you needed but lacked
-WHY FAILED: real limit <evidence> | weak attempt <the fixable mistake> | unknown <missing evidence> — only when STATUS is BLOCKED, or a CONTRACT check or the bug's reproduction still fails; leave the line out otherwise
-```
+`STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED`  
+`FILES: paths touched`  
+`CONTRACT: each check — failed before: <key line of its output, showing the right failure> → result now ("none" if the brief had no contract)`  
+`GATES: each VERIFY command + actual result (counts, not "passed"; last ~10 lines of output max per gate — never full logs)`  
+`DEVIATIONS: anything done differently than briefed; judgment calls made; content you made up that the brief did not supply (figures, quotes, testimonials, stand-in images)`  
+`OPEN: unresolved items; facts you needed but lacked`  
+`WHY FAILED: real limit <evidence> | weak attempt <the fixable mistake> | unknown <missing evidence> — only when STATUS is BLOCKED, or a CONTRACT check or the bug's reproduction still fails; leave the line out otherwise`
 
 No CHANGES section — the diff already says what changed; don't restate it in prose.

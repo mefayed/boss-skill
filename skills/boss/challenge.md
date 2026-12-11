@@ -35,22 +35,21 @@ Read only after SKILL's gate passed. Debates never need this file.
 
 ## Reply shapes (≤~15 lines each; the plan body goes in the file, not the count)
 
-WRITER
-```
-VERSION: v<N>  (or UNCHANGED + reason)
-CHANGES: - <change> [addresses O<id>]
-RESPONSES: O<id> FIXED-BY <change> | O<id> DISPUTED: <reason>
-FAILED IF: <the observable result, set down before anything is built, that would show this version is wrong>
-PLAN: <full plan text>
-```
-CHECKER
-```
-STANCE: AGREE | OBJECT   (on v<N>)
-LEDGER: O<id> CLOSED-FIXED by <cited change> | O<id> WITHDRAWN: <reason> | O<id> STILL-OPEN: <why the change falls short>
-NEW: O<next> <objection> — <evidence file:line> — <better alternative>
-CHECKED: <files, lines, cases actually checked>   (required with AGREE)
-RESIDUAL RISK: <biggest remaining risk>   (required with AGREE)
-```
+WRITER, one field per line:
+
+`VERSION: v<N>  (or UNCHANGED + reason)`  
+`CHANGES: - <change> [addresses O<id>]`  
+`RESPONSES: O<id> FIXED-BY <change> | O<id> DISPUTED: <reason>`  
+`FAILED IF: <the observable result, set down before anything is built, that would show this version is wrong>`  
+`PLAN: <full plan text>`
+
+CHECKER, one field per line:
+
+`STANCE: AGREE | OBJECT   (on v<N>)`  
+`LEDGER: O<id> CLOSED-FIXED by <cited change> | O<id> WITHDRAWN: <reason> | O<id> STILL-OPEN: <why the change falls short>`  
+`NEW: O<next> <objection> — <evidence file:line> — <better alternative>`  
+`CHECKED: <files, lines, cases actually checked>   (required with AGREE)`  
+`RESIDUAL RISK: <biggest remaining risk>   (required with AGREE)`
 
 ## Ledger
 

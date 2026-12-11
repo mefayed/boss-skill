@@ -2,7 +2,7 @@
   "name": "boss",
   "displayName": "Boss",
   "description": "Type a plain coding task. boss adds the steps an expert would add unasked, sends each part to the right Claude model, has a fresh model try the result, and reports what it did not check.",
-  "version": "2.1.4",
+  "version": "2.1.5",
   "author": {
     "name": "Mohamed Fayed",
     "url": "https://github.com/mefayed"

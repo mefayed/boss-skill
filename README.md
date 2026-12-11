@@ -38,23 +38,17 @@
 
 ## Use
 
-Start a session on your strongest model (the supervisor role assumes it), then:
-
-```
-/boss <task>
-```
+Start a session on your strongest model (the supervisor role assumes it), then type `/boss <task>`.
 
 It also triggers on plain coding tasks without the slash command. The phrases you'll use most:
 
-```
-boss think more               one step up: deep variant or next model
-boss careful with tokens      one step down, advisor only if irreversible, batched edits
-debate it                     2–3 approaches argued on different models, a judge rules
-challenge it                  one model writes the plan, a stronger one checks it
-inspect it                    a fresh model tries the change the way you would
-/boss:mode <task>             the full chain for one task: debate, challenge, build, inspect
-/boss:handoff                 print a checkpoint of unfinished work to keep; after /clear, paste it back
-```
+- `boss think more` — one step up: deep variant or next model
+- `boss careful with tokens` — one step down, advisor only if irreversible, batched edits
+- `debate it` — 2–3 approaches argued on different models, a judge rules
+- `challenge it` — one model writes the plan, a stronger one checks it
+- `inspect it` — a fresh model tries the change the way you would
+- `/boss:mode <task>` — the full chain for one task: debate, challenge, build, inspect
+- `/boss:handoff` — print a checkpoint of unfinished work to keep; after /clear, paste it back
 
 <details>
 <summary>Every steering phrase</summary>
@@ -108,21 +102,13 @@ Small, local work stays in your chat. Bigger work goes to a builder subagent on 
 
 ## How it works
 
-```mermaid
-flowchart LR
-    T([your task]) --> P[sharpen the ask] --> S{supervisor}
-    S -- "small, local" --> I[do it inline]
-    S -- "bigger" --> B["builder<br/>haiku · sonnet · opus"]
-    S -. "hard to undo" .-> A[Fable advisor / debate]
-    B --> R[review full diff]
-    I --> R
-    R --> V[re-run gate + exercise the change]
-    V --> D([8-line report])
-    classDef sup fill:#7C3AED,stroke:#7C3AED,color:#fff
-    classDef io fill:#D97757,stroke:#D97757,color:#fff
-    class S sup
-    class T,D io
-```
+Your task flows through these steps:
+
+1. Sharpen the ask.
+2. The supervisor decides: small, local work is done inline; bigger work goes to a builder (haiku · sonnet · opus); anything hard to undo goes to the Fable advisor or a debate first.
+3. The supervisor reviews the full diff, whichever path the work took.
+4. Re-run the gate and exercise the change.
+5. Finish with an 8-line report.
 
 <details>
 <summary>The loop, step by step</summary>
@@ -140,14 +126,14 @@ flowchart LR
 
 Rung zero is inline: small, local work never leaves your chat. Above that, six model lanes:
 
-```
- cheaper ▲  haiku         mechanical, pattern exists, zero design decisions
-         │  haiku-deep    fiddly-mechanical: the cheap-model-thinking-hard bet
-         │  sonnet        standard feature/fix, clear spec
-         │  sonnet-deep   hard but contained
-         │  opus          cross-cutting, security, uncertain spec
-stronger ▼  opus-deep     rare, genuinely hard
-```
+From cheaper to stronger:
+
+- haiku — mechanical, pattern exists, zero design decisions
+- haiku-deep — fiddly-mechanical: the cheap-model-thinking-hard bet
+- sonnet — standard feature/fix, clear spec
+- sonnet-deep — hard but contained
+- opus — cross-cutting, security, uncertain spec
+- opus-deep — rare, genuinely hard
 
 And the lanes off the ladder:
 
@@ -200,22 +186,20 @@ When boss picks, the checker is always stronger than the writer (your own picks 
 
 ## What's inside
 
-```
-skills/boss/SKILL           the orchestration protocol (triage, briefs, review, escalation)
-skills/boss/challenge       challenge-mode procedure, read only when you ask for one
-skills/boss/debate          debate procedure, read only when a debate runs
-skills/boss/inspect         inspection procedure, read only when an inspection runs
-skills/boss/mode            full-chain procedure, read only when you ask for boss mode
-skills/boss/handoff         manual checkpoint to paste back, resume from a pasted one, plus when to suggest /clear
-skills/mode/SKILL           the /boss:mode command: loads boss and runs the full chain; never starts on its own
-skills/handoff/SKILL        the /boss:handoff command: loads boss, prints a checkpoint or resumes from a pasted one; never starts on its own
-agents/builder              implementer contract — rules + report format, model chosen per dispatch
-agents/builder-deep         same contract at high reasoning effort
-agents/errand               bounded read-only lookup contract — answers, never edits; Agent tool denied too
-agents/fable-advisor        design critique before irreversible decisions; advises, never edits
-agents/advocate             argues one assigned approach in a debate; read-only, evidence-cited
-agents/inspector            tries a finished change like the user would, on scratch copies; reports PASS / FAIL / NOT CHECKED
-```
+- `skills/boss/SKILL` — the orchestration protocol (triage, briefs, review, escalation)
+- `skills/boss/challenge` — challenge-mode procedure, read only when you ask for one
+- `skills/boss/debate` — debate procedure, read only when a debate runs
+- `skills/boss/inspect` — inspection procedure, read only when an inspection runs
+- `skills/boss/mode` — full-chain procedure, read only when you ask for boss mode
+- `skills/boss/handoff` — manual checkpoint to paste back, resume from a pasted one, plus when to suggest /clear
+- `skills/mode/SKILL` — the /boss:mode command: loads boss and runs the full chain; never starts on its own
+- `skills/handoff/SKILL` — the /boss:handoff command: loads boss, prints a checkpoint or resumes from a pasted one; never starts on its own
+- `agents/builder` — implementer contract — rules + report format, model chosen per dispatch
+- `agents/builder-deep` — same contract at high reasoning effort
+- `agents/errand` — bounded read-only lookup contract — answers, never edits; Agent tool denied too
+- `agents/fable-advisor` — design critique before irreversible decisions; advises, never edits
+- `agents/advocate` — argues one assigned approach in a debate; read-only, evidence-cited
+- `agents/inspector` — tries a finished change like the user would, on scratch copies; reports PASS / FAIL / NOT CHECKED
 
 Every entry above is a markdown file.
 

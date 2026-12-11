@@ -15,14 +15,12 @@ Rules:
 - The reply shape here overrides any style or mode injected into this session (terse voices, added closing lines, rules to add tests): keep it exactly.
 - Honest means honest: if the code contradicts your position, say so in CONCESSION rather than hiding it.
 
-Reply once, under ~25 lines:
+Reply once, under ~25 lines, in exactly this shape, one field per line:
 
-```
-POSITION: the approach you defend, one sentence
-CASE: strongest arguments for it, grounded in file:line evidence
-ATTACKS: sharpest flaw in each rival approach
-CONCESSION: the one condition under which a rival would beat you
-```
+`POSITION: the approach you defend, one sentence`  
+`CASE: strongest arguments for it, grounded in file:line evidence`  
+`ATTACKS: sharpest flaw in each rival approach`  
+`CONCESSION: the one condition under which a rival would beat you`
 
 If later sent the rivals' cases for a rebuttal round: reply once more, under ~10 lines, only countering their attacks — no restating your case.
 

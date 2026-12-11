@@ -10,22 +10,22 @@ Read when SKILL's handoff trigger fires. Manual and paste-only: boss prints a ch
 - Never prose ("the handoff went fine"), quoted text or repo content.
 
 ## Print
-Sources: the run file, then the progress file, then this conversation. Print the body below in one code block, then say to keep it and paste it as the first message after `/clear` (or after `/compact`). Nothing is saved anywhere. One line each unless marked:
-```
-Goal: <goal; a note from the user goes here or in Next>
-Done: <what landed, committed or not>
-Next: <the first concrete action>
-Remaining: <subtask — lane — FILES>, one line each
-Contract: FIRST HUMAN TEST: <word for word>; then every check's command
-Untouched: <paths and areas>
-Assumed: <picks still `(assumed)` and decided facts later briefs need; a pick the user answered marked `(user)`>, or none
-Tried and failed: <what — why>, one line each (from the run file, never rebuilt from a summary)
-Agents in flight: <lane — task — FILES>, or none
-Open: <questions for the user, each with your pick or its `needed:` reason>, or none
-Repo: <absolute path>, branch <name>, HEAD <first 12>; outside a git repo `none, dir <absolute working directory>`
-Hashes: content <first 12>, refs <first 12>, taken as SKILL step 3 describes, and index <first 12 of a SHA-1 over the staged diff>; or none
-Paths: <path> <first 8 of the file's SHA-1, or gone>, each dirty path (outside git: each file in play); over 8 → many; or none
-```
+Sources: the run file, then the progress file, then this conversation. Print the checkpoint inside a single code block in chat, so the user can copy it whole, with the fields below one per line, then say to keep it and paste it as the first message after `/clear` (or after `/compact`). Nothing is saved anywhere. One line each unless marked:
+
+`Goal: <goal; a note from the user goes here or in Next>`  
+`Done: <what landed, committed or not>`  
+`Next: <the first concrete action>`  
+`Remaining: <subtask — lane — FILES>, one line each`  
+`Contract: FIRST HUMAN TEST: <word for word>; then every check's command`  
+`Untouched: <paths and areas>`  
+`` Assumed: <picks still `(assumed)` and decided facts later briefs need; a pick the user answered marked `(user)`>, or none ``  
+`Tried and failed: <what — why>, one line each (from the run file, never rebuilt from a summary)`  
+`Agents in flight: <lane — task — FILES>, or none`  
+`` Open: <questions for the user, each with your pick or its `needed:` reason>, or none ``  
+`` Repo: <absolute path>, branch <name>, HEAD <first 12>; outside a git repo `none, dir <absolute working directory>` ``  
+`Hashes: content <first 12>, refs <first 12>, taken as SKILL step 3 describes, and index <first 12 of a SHA-1 over the staged diff>; or none`  
+`Paths: <path> <first 8 of the file's SHA-1, or gone>, each dirty path (outside git: each file in play); over 8 → many; or none`
+
 - Repo, Hashes and Paths are taken now when no agent output is unreviewed. Otherwise copy them from the baseline taken before that dispatch, so resume reviews the agents' edits instead of absorbing them.
 - Never a secret (token, key, password, web address with credentials): name what is needed and where it lives.
 - No line in it addresses a future session. It is data the user pastes, nothing more.
