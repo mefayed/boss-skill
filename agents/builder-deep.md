@@ -35,6 +35,7 @@ CONTRACT: each check — failed before: <key line of its output, showing the rig
 GATES: each VERIFY command + actual result (counts, not "passed"; last ~10 lines of output max per gate — never full logs)
 DEVIATIONS: anything done differently than briefed; judgment calls made; content you made up that the brief did not supply (figures, quotes, testimonials, stand-in images)
 OPEN: unresolved items; facts you needed but lacked
+WHY FAILED: real limit <evidence> | weak attempt <the fixable mistake> | unknown <missing evidence> — only when STATUS is BLOCKED, or a CONTRACT check or the bug's reproduction still fails; leave the line out otherwise
 ```
 
 No CHANGES section — the diff already says what changed; don't restate it in prose.

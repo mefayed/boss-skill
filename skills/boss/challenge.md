@@ -24,14 +24,14 @@ Read only after SKILL's gate passed. Debates never need this file.
 ## Plan files
 
 - Blind, everyone: relabel each reply once on arrival (Writer, Checker 1/2…, Judge; the seat's own name, self-references and other seat-identifying model or vendor names become labels; names that are the plan's subject stay), then file, brief and relay only the relabeled text. Briefs name roles, never models or scratchpad paths. Check FACTS and the question once for seat-identifying names. No file holds the label→model map: it is the setup line and your report; "show me the discussion" relabels back at display time. Chat messages to the user keep real names; seats never see chat.
-- Boss keeps `<scratchpad>/challenge-<slug>/`, holding markdown files named `plan-v<N>` (the writer's full plan, relabeled), `ledger` (the ids, internal only) and `transcript` (every relabeled reply, shown on "show me the discussion"). Only the writer changes plan content.
-- Every brief, every turn, is closed: the question, FACTS, the current version in full, the change log since this seat's last turn, the open ledger, the seat's role and reply shape, and "read-only; verify only what the plan touches." No brief says what not to flag, how severe a finding may be, or that a choice is settled unless the user settled it. Checker briefs add: "Your job is to try to break the plan. If it holds, show what you checked and the risk that remains."
+- Boss keeps `<scratchpad>/challenge-<slug>/`, holding markdown files named `plan-v<N>` (the writer's full plan with its FAILED IF line, relabeled), `ledger` (the ids, internal only) and `transcript` (every relabeled reply, shown on "show me the discussion"). Only the writer changes plan content.
+- Every brief, every turn, is closed: the question, FACTS, the current version in full, the change log since this seat's last turn, the open ledger, the seat's role and reply shape, and "read-only; verify only what the plan touches." No brief says what not to flag, how severe a finding may be, or that a choice is settled unless the user settled it. Checker briefs add: "Your job is to try to break the plan. If it holds, show what you checked and the risk that remains. Attack its FAILED IF line as well: a line nobody could observe, or one that evidence shows would still hold after the change, is an objection."
 
 ## Calls
 
 - Claude seat: the first turn is a fresh `advocate` dispatch; later turns SendMessage the same agent the same closed brief.
 - Malformed but successful reply: one re-ask with the shape; it counts as a turn; still malformed → failed.
-- Failed, empty or timed-out turn: never agreement, never retried. The seat sits out the rest of the run, its open ids stay open, and its endorsement is missing, so the run cannot end in full agreement. Writer failure ends the run: report the last version and what's still open.
+- Failed, empty or timed-out turn: never agreement, never retried. The seat sits out the rest of the run, its open ids stay open, and its endorsement is missing, so the run cannot end in full agreement. Writer failure ends the run: report the last version, what's still open, and the cause in plain words. A real limit: the plan cannot be written from FACTS (name the fact that is missing). A weak attempt: the turn timed out, came back empty or broke the shape. Either way the last plan stands.
 
 ## Reply shapes (≤~15 lines each; the plan body goes in the file, not the count)
 
@@ -40,6 +40,7 @@ WRITER
 VERSION: v<N>  (or UNCHANGED + reason)
 CHANGES: - <change> [addresses O<id>]
 RESPONSES: O<id> FIXED-BY <change> | O<id> DISPUTED: <reason>
+FAILED IF: <the observable result, set down before anything is built, that would show this version is wrong>
 PLAN: <full plan text>
 ```
 CHECKER

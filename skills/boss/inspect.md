@@ -44,11 +44,11 @@ Phase 2 (SendMessage, same agent):
 
     CONTRACT: the step-1 contract as written, FIRST HUMAN TEST line first
     BASELINE: <step-3 recorded HEAD commit; with nothing built this session, the current HEAD commit for uncommitted work>
-    REQUIRED: first human test; one case the gates do not cover; specialist: <area> for each of auth/permissions, migration, concurrency that your step-4 diff read found touched, and `specialist: security` for security or CVE work (none → omit)
+    REQUIRED: first human test; one case the gates do not cover; specialist: <area> for each of auth/permissions, migration, concurrency that your step-4 diff read found touched, and `specialist: security` for security or CVE work (none → omit); `failed-if: <the built plan's failed if line, word for word>` when the build came from a debate winner or a challenge plan (for a challenge, its final version's line)
 
 SendMessage cannot reach the same agent ("could not be resumed", seen in headless runs): dispatch a fresh inspector with one brief — FIRST HUMAN TEST (the recorded phase-1 line, word for word), then ASK, SCRATCH, the READ-ONLY line, CONTRACT, BASELINE and REQUIRED. The test stays frozen because you hold it. It counts as the same inspector run; say "inspector resumed as a fresh agent" in the report.
 
-REQUIRED is a list of area names, never your reasoning about them.
+REQUIRED is a list of area names (and the `failed-if` row's plan line, word for word), never your reasoning about them.
 Never add a GOAL, a paraphrase, the builder's report, your review notes, your theory of cause, or the files you expect it to look at. Leave a wrong theory of cause in the ASK: the inspector tests the symptom.
 
 ## After it replies

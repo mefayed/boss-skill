@@ -4,7 +4,7 @@
 
 <h1 align="center">boss</h1>
 
-<p align="center"><b>One orchestrator, the right model for every job.</b></p>
+<p align="center"><b>Type a plain task. boss does the expert work behind it.</b></p>
 
 <p align="center">
   <a href="https://github.com/mefayed/boss-skill/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/mefayed/boss-skill?style=flat-square&color=7C3AED"></a>
@@ -17,9 +17,7 @@
 </p>
 
 <p align="center">
-  boss turns your main Claude Code session into a supervisor.<br>
-  Each task goes to the cheapest model that can do it right, the supervisor reads every diff itself,<br>
-  and you get the result back in a few plain lines. It's markdown, nothing else.
+  boss adds an expert's care to every coding task. You type the task in plain words, and boss adds the steps an expert would add unasked, such as tests of what you asked for, safe handling of input and passwords, and keeping your existing data safe. Behind that, it sends each part to the right Claude model, reads every change in full, has a fresh model try the result the way you would, and reports in a few plain lines what changed, how to try it and what was not checked.
 </p>
 
 <p align="center">

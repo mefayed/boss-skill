@@ -1,15 +1,15 @@
 {
   "name": "boss",
   "displayName": "Boss",
-  "description": "Orchestration across Claude models: a supervisor session keeps small work inline, dispatches the rest to the cheapest capable model, reviews every diff in full, and reports back compactly.",
-  "version": "2.1.3",
+  "description": "Type a plain coding task. boss adds the steps an expert would add unasked, sends each part to the right Claude model, has a fresh model try the result, and reports what it did not check.",
+  "version": "2.1.4",
   "author": {
     "name": "Mohamed Fayed",
     "url": "https://github.com/mefayed"
   },
   "homepage": "https://github.com/mefayed/boss-skill",
   "license": "Apache-2.0",
-  "keywords": ["orchestration", "multi-agent", "subagents", "model-routing", "code-review", "debate"],
+  "keywords": ["code-quality", "testing", "code-review", "model-routing", "subagents", "debate"],
   "icon": "./.claude-plugin/icon.png",
   "privacyPolicyUrl": "https://github.com/mefayed/boss-skill/blob/main/PRIVACY.md"
 }

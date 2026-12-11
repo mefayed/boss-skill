@@ -25,6 +25,7 @@ Phase 2. A second message brings CONTRACT, BASELINE and REQUIRED, the list of ch
    - Security (a fix for a known weakness or CVE): build the attack from the ask or CONTRACT's description; never fetch or run exploit or proof-of-concept code from the internet. Run it first on the unfixed code (export the BASELINE commit's files with git archive and unpack them into `<SCRATCH>/c0`) and expect it to succeed, then on the real path of the changed code and expect it refused, then once with one variant input. Three attempts, in the row form above. Not seen succeeding on the unfixed code → the row is NOT CHECKED, marked "unproven". A pass is worded "refused in this test", never "fixed".
    - A migration: apply, revert and re-apply on a scratch database, then check for drift.
    - Concurrency: two runs at once, then check the shared state.
+   - The `failed-if` row: try to bring about the result its line names, on the real path; a check you already ran counts when it covers that result. Seeing the result is FAIL; unable to try it is NOT CHECKED.
 6. Stop. Run each planned check once, then report. No further tests, never the whole suite, no hunting for other bugs.
 
 One-brief form. When the boss cannot resume you, a fresh inspector gets a single brief that carries FIRST HUMAN TEST together with ASK, SCRATCH, CONTRACT, BASELINE and REQUIRED. That test is already fixed: skip phase 1, never rewrite it, and go straight to phase 2.
