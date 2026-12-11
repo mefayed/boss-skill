@@ -25,8 +25,8 @@ Read only after SKILL.md's gate passed. Debates never need this file.
 ## Plan files
 
 - Blind, everyone: relabel each reply once on arrival (Writer, Checker 1/2…, Judge; the seat's own name, self-references and other seat-identifying model or vendor names become labels; names that are the plan's subject stay), then file, brief and relay only the relabeled text. Briefs name roles, never models or scratchpad paths. Check FACTS and the question once for seat-identifying names. No file holds the label→model map: it is the setup line and your report; "show me the discussion" relabels back at display time. Chat messages to the user keep real names; seats never see chat.
-- Boss keeps `<scratchpad>/challenge-<slug>/`: `plan-v<N>.md` (the writer's full plan, relabeled), `ledger.md` (the ids, internal only) and `transcript.md` (every relabeled reply, shown on "show me the discussion"). Raw captures (outside-clis.md files, Codex job logs) stay outside this folder and are never named in a brief. Only the writer changes plan content.
-- Every brief, every turn and every backend, is closed: the question, FACTS, the current version in full, the change log since this seat's last turn, the open ledger, the seat's role and reply shape, and "read-only; verify only what the plan touches." No brief says what not to flag, how severe a finding may be, or that a choice is settled unless the user settled it. Checker briefs add: "Your job is to try to break the plan. If it holds, show what you checked and the risk that remains."
+- Boss keeps `<scratchpad>/challenge-<slug>/`: `plan-v<N>.md` (the writer's full plan and its FAILED IF line, relabeled), `ledger.md` (the ids, internal only) and `transcript.md` (every relabeled reply, shown on "show me the discussion"). Raw captures (outside-clis.md files, Codex job logs) stay outside this folder and are never named in a brief. Only the writer changes plan content.
+- Every brief, every turn and every backend, is closed: the question, FACTS, the current version in full, the change log since this seat's last turn, the open ledger, the seat's role and reply shape, and "read-only; verify only what the plan touches." No brief says what not to flag, how severe a finding may be, or that a choice is settled unless the user settled it. Checker briefs add: "Your job is to try to break the plan. If it holds, show what you checked and the risk that remains. Attack its FAILED IF line too: one nobody could observe, or that evidence shows would still hold after the change, is an objection."
 
 ## Calls
 
@@ -34,7 +34,7 @@ Read only after SKILL.md's gate passed. Debates never need this file.
 - Codex seat: a fresh call every turn: `node <companion> task --background --fresh --model <slug> --effort medium --prompt-file <brief>`. Never `--write`. Never `--resume` / `--resume-last`: either picks the newest thread in the session, not this seat's. Harvest as codex.md says. Only in this mode may Codex take more than one call per review cycle.
 - Outside seat: one outside-clis.md run per turn under its challenge bullet.
 - Malformed but successful reply: one re-ask with the shape; it counts as a turn; still malformed → failed.
-- Failed, empty or timed-out turn: never agreement, never retried. The seat sits out the rest of the run, its open ids stay open, and its endorsement is missing, so the run cannot end in full agreement. Writer failure ends the run: report the last version and what's still open.
+- Failed, empty or timed-out turn: never agreement, never retried. The seat sits out the rest of the run, its open ids stay open, and its endorsement is missing, so the run cannot end in full agreement. Writer failure ends the run: report the last version, what's still open, and why in plain words: real limit = the plan cannot be written from FACTS (name the missing fact); weak attempt = timed out, empty or wrong shape; keep the last plan.
 
 ## Reply shapes (≤~15 lines each; the plan body goes in the file, not the count)
 
@@ -43,6 +43,7 @@ WRITER
 VERSION: v<N>  (or UNCHANGED + reason)
 CHANGES: - <change> [addresses O<id>]
 RESPONSES: O<id> FIXED-BY <change> | O<id> DISPUTED: <reason>
+FAILED IF: <the observable result, written before anything is built, that would prove this version wrong>
 PLAN: <full plan text>
 ```
 CHECKER
