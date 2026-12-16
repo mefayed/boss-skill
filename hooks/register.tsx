@@ -1164,7 +1164,7 @@ export const register: Register = on => {
     const jobs = Object.entries(left.jobs)
     if (!left.isWaiting && jobs.length > 0 && jobs.every(([, job]) => job.lane === 'command')) for (const [id] of jobs) await endJob($, id)
     const command = e.command
-    const words = command === undefined ? /^\s*\/boss(?::boss|:mode)?(?![\w:-])([\s\S]*)$/.exec(e.text)?.[1] : /^boss(?::boss|:mode)?$/.test(command.name) ? command.args : undefined
+    const words = command === undefined ? /^\s*\/boss(?::boss|:mode|:grow)?(?![\w:-])([\s\S]*)$/.exec(e.text)?.[1] : /^boss(?::boss|:mode|:grow)?$/.test(command.name) ? command.args : undefined
     let isNewAsk = false
     await update($, live, s => {
       isNewAsk = Object.keys(s.jobs).length === 0 && !s.isWaiting

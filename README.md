@@ -127,6 +127,7 @@ challenge it                  one model writes the plan, a stronger one checks i
 inspect it                    a fresh model tries the change the way you would
 /boss:mode <task>             the full chain for one task: debate, challenge, build, inspect
 /boss:handoff                 print a checkpoint of unfinished work to keep; after /clear, paste it back
+/boss:grow <job>              drafts to grow your business: pitch, post, outreach, copy, audit, users
 second opinion from codex     adds Codex as an extra advisor (only when you name it)
 ```
 
@@ -146,6 +147,7 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 | `inspect it` / `QA it` | a fresh model tries the change the way you would. Also runs after every dispatched build. On code boss didn't build this session, it reports and offers the fix without applying it |
 | `/boss:mode <task>` (or `boss mode: …`, `…, full team`, `do the full thing, best quality`) | the whole chain for one task: models argue the options, the winning plan is checked, boss builds it, a fresh model tries it. About 15 to 20 model calls, so it runs only when you ask |
 | `/boss:handoff [note]` (or `handoff` / `save progress` / `about to compact` once boss is loaded) | prints a checkpoint of unfinished work in one code block: goal, done, next step, checks, failed approaches, open questions, git HEAD and file hashes. Nothing is saved. After `/clear`, paste it back with `/boss` (or `/boss:handoff resume`); boss checks the repo against it and picks up |
+| `/boss:grow <job>` | drafts for growing a business: a pitch, a post, outreach, other copy, a claim audit of a page, or questions for users. Drafts only, nothing is sent (see below) |
 | `plan …, challenge it` | stops at the agreed plan instead of building it |
 | `who can challenge?` | lists the models you can pick |
 | `debate A vs B, then challenge` | the debate's winner writes the plan, the losers check it |
@@ -155,6 +157,8 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 </details>
 
 **It learns from you.** Correct boss, complain, or say what you like, and it keeps the lesson. A lesson about you goes in a `## Boss lessons` section of `~/.claude/CLAUDE.md`, which boss creates only after you say yes once. A lesson about one repo goes in that project's Claude Code memory. boss writes the lesson, reads it back, and only then says `(learned: …)`. "forget that" removes it. When an agent starts, the hooks copy up to five matching lessons into its brief. Lessons stay on your machine, secrets are never stored, and there is nothing extra to install.
+
+**Growing a business.** `/boss:grow <job>` writes drafts, not code. The jobs are pitch, post, outreach, copy (a site section, words your product says to customers, a staff email or offer wording), audit (checks every claim on a page you name against your profile and lists the ones with nothing behind them) and users (questions for a talk with people you know). boss never sends, posts or emails anything, and never puts words into a live site or agent: you copy the draft and send it yourself. What it knows about your business lives in `.boss/grow-profile.md`, a file you can read and edit; boss asks a few questions to fill it on the first run. Each fact there is marked as sourced, your own word, or kept without a source, and boss does not ask for it again. Before you see a draft, a fresh model reads its first lines cold and another checks every number, name and quote against your profile. That is a model reading it, not a customer.
 
 **Live card.** While boss works, a card shows what each agent is doing, its progress, context and plan-limit usage, and when boss needs your answer. "Show less" shrinks it, "Hide" hides it, and `/boss-live` brings it back.
 
@@ -307,8 +311,10 @@ skills/boss/debate.md        debate procedure, read only when a debate runs
 skills/boss/inspect.md       inspection procedure, read only when an inspection runs
 skills/boss/mode.md          full-chain procedure, read only when you ask for boss mode
 skills/boss/handoff.md       manual checkpoint to paste back, resume from a pasted one, plus when to suggest /clear
+skills/boss/grow.md          growth drafts procedure: profile, jobs, cold-read and claim checks; read only on /boss:grow
 skills/mode/SKILL.md         the /boss:mode command: loads boss and runs the full chain; never starts on its own
 skills/handoff/SKILL.md      the /boss:handoff command: prints or resumes a checkpoint; never starts on its own
+skills/grow/SKILL.md         the /boss:grow command: drafts for growing a business; never starts on its own
 agents/builder.md            implementer contract: rules and report format, model chosen per dispatch
 agents/builder-deep.md       same contract at high reasoning effort
 agents/errand.md             bounded read-only lookup: answers, never edits; Agent tool denied too

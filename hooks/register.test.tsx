@@ -3776,6 +3776,23 @@ test('S3: the card counts the team by role and names the task in the words the p
   expect((await card($))?.alt).toContain('Task: add a login page')
 })
 
+test('S3c: /boss:grow names the task in the words typed after it, as /boss:mode does', async ($, on) => {
+  session(on)
+  const asks = [
+    { text: '/boss:mode draft the pricing page', command: { name: 'boss:mode', args: 'draft the pricing page' } },
+    { text: '/boss:grow post about the launch' },
+    { text: '/boss:grow outreach to dental clinics', command: { name: 'boss:grow', args: 'outreach to dental clinics' } },
+  ]
+  for (const [n, ask] of asks.entries()) {
+    await $.prompt.submit({ ...ask, wait: false, origin: { kind: 'composer' } })
+    await begin($, `g${n}`, ask.text)
+    const id = await spawn($, 'boss:errand', `Read cold ${n}`)
+    expect((await card($))?.alt).toContain(`Task: ${ask.text.replace(/^\/boss:\w+ /, '')}`)
+    await $.turn.complete(done('read', id))
+    await finish($, `g${n}`, 'Done.')
+  }
+})
+
 // Phase 1 brings the test back; phase 2, sent on, brings the verdict.
 async function twoPhases($: Engine, clock: { advance: (ms: number) => Promise<void> }, description: string, ms: [number, number], main: [string, string]) {
   await begin($, main[0], '<task-notification>Agent finished</task-notification>')
