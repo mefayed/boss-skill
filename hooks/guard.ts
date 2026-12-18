@@ -493,3 +493,24 @@ export function bashRule(command: string, isReadOnly: boolean, roots: Roots | nu
 
   return null
 }
+
+// Each push or pull request merge in a command, with the folder it acts on (null: not known). Every part is read,
+// since bashRule stops at its first hit.
+// shortcut: `sh -c "git commit … && git push"` and `gh -R x pr merge` are not seen; read them if boss ships that way.
+export function shipsOf(command: string, cwd: string | null, home: string | null): { folder: string | null; isPush: boolean }[] {
+  const ctx: Ctx = { isReadOnly: false, cwd: null, roots: null, scratch: null, home: null, loops: new Set(), lost: null }
+  let here = cwd
+  const go = (to: string) => resolved(home === null ? to : to.replace(/^~(?=\/|$)/, home), here)
+  const ships: { folder: string | null; isPush: boolean }[] = []
+  for (const { words } of parse(command)) {
+    const raw = words.filter((w, k) => !words.slice(0, k + 1).every(one => NOISE.includes(one)))
+    if (/^\(*(?:cd|pushd)$/.test(raw[0] ?? '')) {
+      here = go(raw[1] ?? '~')
+      continue
+    }
+    const rule = commandRule(words, [], ctx)
+    const isDry = words.slice(words.indexOf('push')).some(w => w === '--dry-run' || w === '-n')
+    if (rule === 'run gh pr merge' || (rule === 'run git push' && !isDry)) ships.push({ folder: go(folderOf(words, '.') ?? '.'), isPush: rule === 'run git push' })
+  }
+  return ships
+}

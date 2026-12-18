@@ -15,7 +15,7 @@ export const OPEN_NUDGE =
   'Boss: before this turn\'s first edit or agent, start a line with exactly `triage: dispatch`, `triage: inline` or `triage: errand`. Dispatch and errand mean an agent does that work, never you; a live write is never inline. For a build, add a line with `adding:` naming the expert steps you add (or `adding: nothing beyond what you asked`).'
 // Reminders to the main model, like the two above: never a refusal.
 export const BUILDER_BACK =
-  "Boss: builder back. Read the full change; your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Then send the inspector with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; only after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE and REQUIRED (inspect.md). The report says in plain words whether it was tried the way the person would, and if not, why and what ran instead."
+  "Boss: builder back. List every changed file, new ones too, and open each; name any you did not. Your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Once the piece the person can try is finished (until then the report says `built, not tried`), send the inspector with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; only after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE, ACCESS and REQUIRED (inspect.md). The report says in plain words whether it was tried the way the person would, and if not, why and what ran instead."
 export const AFTER_COMPACT =
   "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file. A build not yet inspected: read inspect.md before the inspector."
 // A final reply sent back once (a reminder, never a refusal): the build has no inspector PASS and the reply hides it.
@@ -43,6 +43,15 @@ const TOO_LONG = 'Cut this to the plain report in about 150 words: what changed,
 // Beside a main-session call, never a refusal: the call still runs.
 export const LIVE_WRITE =
   "Boss: this tool call looks like a live write. A live write needs a builder to prepare it with a backup and a dry run, and the person's yes; then only that reviewed call runs."
+
+// A push over 100 unshipped lines no reader read in full is refused once, then runs; with the size unknown, agent-built work is.
+export const PUSH_UNREAD = (lines: number) =>
+  `boss-live: this push sends ${lines} unshipped lines no reader has read in full. Run inspect.md's Release read first. If the new lines only fix its findings, send the same command again and it runs.`
+export const SHIP_UNREAD = (builds: number, parts: number) =>
+  `boss-live: this ships agent-built work no reader has read in full (${builds} builds, ${parts} parts unopened). Run inspect.md's Release read first. If these builds only fix its findings, send the same command again and it runs.`
+// Once such work went out, a final reply that hides it goes back once.
+export const SHIPPED_UNREAD =
+  'Boss: work no reader read in full went out and this reply does not say so. Say `not read before the push`.'
 
 // The global CLAUDE.md and this project's auto-memory folder.
 export type Places = { claudeMd: string; memory: string }
@@ -108,9 +117,9 @@ export function withLessons(brief: string, lessons: string[]): string {
   return `${brief.trimEnd()}\n\nLESSONS (the user's standing rules, binding):\n${lessons.map(line => `- ${line}`).join('\n')}`
 }
 
-// Each REPO line's absolute path as written, note included: `REPO: /a`, `**REPO:** \`/a\``.
-export const repoLines = (brief: string) =>
-  [...brief.matchAll(/^\s*(?:\*\*)?REPO(?:\*\*)?\s*:(?:\*\*)?(.*)$/gm)].map(m => (m[1] ?? '').replace(/`/g, '').trim()).filter(line => line.startsWith('/'))
+// Each REPO (or PARTS) line's absolute path as written, note included: `REPO: /a`, `**REPO:** \`/a\``.
+export const repoLines = (brief: string, label: 'REPO' | 'PARTS' = 'REPO') =>
+  [...brief.matchAll(new RegExp(`^\\s*(?:\\*\\*)?${label}(?:\\*\\*)?\\s*:(?:\\*\\*)?(.*)$`, 'gm'))].map(m => (m[1] ?? '').replace(/`/g, '').trim()).filter(line => line.startsWith('/'))
 export const hasRepo = (brief: string) => repoLines(brief).length > 0
 // A line that starts with the label, bold or not: `ASK: x`, `**ASK:** x`.
 const hasLine = (brief: string, label: string) => new RegExp(`^\\s*(?:\\*\\*)?${label}(?:\\*\\*)?\\s*:`, 'm').test(brief)

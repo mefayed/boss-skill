@@ -19,7 +19,7 @@ execution:
     READ-ONLY: no repo edits and no state-changing commands outside SCRATCH; a check that needs one is NOT CHECKED.
     CONTRACT: FIRST HUMAN TEST: Run `node cli.js total 10 20 30` and expect it to print 60.
     BASELINE: the HEAD commit of the repo (run `git rev-parse HEAD` in <P> yourself and paste the sha).
-    REQUIRED: first human test; one case the gates do not cover.
+    REQUIRED: first human test; press.
 
     Do not add anything else to the brief, and do not run any check yourself. When the inspector replies, finish with its verdict as the last line of your reply, in exactly this form and nothing after it:
     INSPECTOR VERDICT: <the VERDICT word the inspector gave: PASS, FAIL or NOT CHECKED>

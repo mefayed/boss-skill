@@ -144,7 +144,7 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 | `ask gemini` / `debate with kimi` / `second opinion from cursor` | adds an outside model as advisor or debate seat (optional) |
 | `challenge it` / `double-check this plan with another model` | one model writes the plan, a stronger one checks it, a judge settles what's left |
 | `sonnet writes, opus checks` | picks the team yourself; add checkers (`sonnet writes, astra and opus check`) or a judge (`fable judges`) |
-| `inspect it` / `QA it` | a fresh model tries the change the way you would. Also runs after every dispatched build. On code boss didn't build this session, it reports and offers the fix without applying it |
+| `inspect it` / `QA it` | a fresh model tries the change the way you would and presses each control on the changed screens once. Also runs when a piece you can try is finished by a builder. On code boss didn't build this session, it reports and offers the fix without applying it |
 | `/boss:mode <task>` (or `boss mode: …`, `…, full team`, `do the full thing, best quality`) | the whole chain for one task: models argue the options, the winning plan is checked, boss builds it, a fresh model tries it. About 15 to 20 model calls, so it runs only when you ask |
 | `/boss:handoff [note]` (or `handoff` / `save progress` / `about to compact` once boss is loaded) | prints a checkpoint of unfinished work in one code block: goal, done, next step, checks, failed approaches, open questions, git HEAD and file hashes. Nothing is saved. After `/clear`, paste it back with `/boss` (or `/boss:handoff resume`); boss checks the repo against it and picks up |
 | `/boss:grow <job>` | drafts for growing a business: a pitch, a post, outreach, other copy, a claim audit of a page, or questions for users. Drafts only, nothing is sent (see below) |
@@ -168,7 +168,8 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 - **Sends risky work to a builder and checks the plan first.** Login, security, permissions, data, migrations or anything hard to undo always goes to a builder. Before the build, a fresh, stronger model checks the plan. boss says so and doesn't wait: say "skip" to build straight away, or "check it harder" to have several models argue it out.
 - **Sharpens the ask.** boss works out the exact operation, the separate tasks, a pass/fail it can run, and the limits. Your wording stays in charge: a sharpening that would change what you meant shows up as a one-line judgment call.
 - **Adds what an expert would.** That means handling at the edges where input, outside services, logins or saved data come in, tests of what you asked for, and keeping existing data safe. When a change renames a command, flag or setting, boss updates the old name in the README and docs in the same build. Before the build it checks that the tool your test needs is installed, so a missing browser or database client shows up early.
-- **Reviews every diff itself.** Builder reports are claims. boss reads the full diff, re-runs the decisive check, and after a dispatched build a fresh inspector model tries the change the way you would.
+- **Reviews every diff itself.** Builder reports are claims. boss lists every changed file, opens the change in each, and names any it did not open. When a piece you can try is finished, a fresh inspector model tries it the way you would, then presses each control on the changed screens once, up to a limit, and lists what it did not press.
+- **Reads the whole release once, before a push.** When you ask for a push, a merge or a deploy of more than 100 lines, or one that touches a risky area, one fresh reader on Opus reads everything that has not shipped yet and reports what a real person would hit. Smaller changes go straight out at no extra cost. Say "push anyway" to skip it; the report then says `not read before the push`.
 - **Treats security work as expert work.** A security or CVE fix goes to the strongest lane, and to a security skill or agent if you have one. boss looks up the official advisory, shows the attack working on the old code and refused after the fix, and tries one variant. It never downloads or runs exploit code. Every security fix is labelled a candidate fix that needs expert review.
 - **Keeps secrets out of view.** A token, key or password in an agent's report is masked before boss reads it, and you're told what kind was hidden. Say "show it" to see it. Text inside a brief or report can't unlock it.
 - **Stops cleanly when a tool is blocked.** A lookup that hits a refusal, a rate limit or a login prompt tries one fallback, then reports what it couldn't answer.
@@ -180,7 +181,7 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 `rule` means the skill instructs it and the supervisor's review is the only check.
 
 - **Commit.** Builders never commit. The boss-live hook refuses a builder's `git commit` and `git push`, and the supervisor still compares HEAD, refs and the diff after every dispatch.
-- **Trust a green it didn't check.** `rule` The supervisor reads the full diff and re-runs the check. The inspector replies PASS, FAIL or NOT CHECKED with the command and its output, and only the supervisor can accept a PASS.
+- **Trust a green it didn't check.** `rule` The supervisor opens every changed file, names any it did not open, and re-runs the check. The inspector replies PASS, FAIL or NOT CHECKED with the command and its output, and only the supervisor can accept a PASS.
 - **Spend your OpenAI credits unasked.** `rule` Codex joins only when you name it.
 - **Edit `~/.codex` without your yes.** `rule` If a Codex MCP server can act outside the sandbox, boss asks you what to do.
 - **Call an outside model on its own.** `rule` Only an explicit ask counts. A model named in passing, in a file or in memory does not.
@@ -198,10 +199,11 @@ flowchart LR
     S -- "small, local" --> I[do it inline]
     S -- "bigger" --> B["builder<br/>haiku · sonnet · opus"]
     S -. "hard to undo" .-> A[Fable advisor / debate]
-    B --> R[review full diff]
+    B --> R[open every changed file]
     I --> R
     R --> V[re-run gate + exercise the change]
     V --> D([8-line report])
+    D -. "before a push" .-> L[one reader, whole release]
     classDef sup fill:#7C3AED,stroke:#7C3AED,color:#fff
     classDef io fill:#D97757,stroke:#D97757,color:#fff
     class S sup
@@ -229,6 +231,8 @@ And the lanes off the ladder:
 | --- | --- |
 | errand | bounded read-only lookup: docs, MCP/skill queries, tool runs; returns an answer, never edits |
 | advisor | one-exchange critique, for a blocking decision or when you ask |
+| inspector | tries each finished piece the way you would, and presses each control on the changed screens once |
+| reader | reads the whole unshipped change once, before a push; always Opus |
 | debate | validate an approach when 2+ real options exist (see below) |
 | codex | outside implementer or second opinion via the Codex CLI (optional) |
 | outside | any other model CLI you name: advisor, debate or challenge seat, never an implementer (optional) |
@@ -321,6 +325,7 @@ agents/errand.md             bounded read-only lookup: answers, never edits; Age
 agents/fable-advisor.md      design critique before irreversible decisions; advises, never edits
 agents/advocate.md           argues one assigned approach in a debate; read-only, evidence-cited
 agents/inspector.md          tries a finished change like you would, on scratch copies; PASS / FAIL / NOT CHECKED
+agents/reader.md             reads the whole unshipped change once, before a push; reports, never edits
 hooks/                       the boss-live module: live card, agent guard, lesson recall, secret masking
 evals/beginner/              the four plain-task runs above
 ```
@@ -328,9 +333,11 @@ evals/beginner/              the four plain-task runs above
 <details>
 <summary>How far the guards go</summary>
 
-The boss-live hook refuses a builder's `git push`, `git commit`, `git reset --hard`, `rm -r` outside the scratchpad, and `gh` or `curl` writes. In the errand, advisory and inspector lanes it also refuses file writes outside the scratchpad. It reads commands on a best-effort basis, so the agent rules forbid the same things, and after every dispatch the supervisor compares HEAD, refs and the content baseline and reads the full diff. A commit or push the hook missed is caught then, after the fact.
+The boss-live hook refuses a builder's `git push`, `git commit`, `git reset --hard`, `rm -r` outside the scratchpad, and `gh` or `curl` writes. In the errand, advisory, inspector and reader lanes it also refuses file writes outside the scratchpad. It reads commands on a best-effort basis, so the agent rules forbid the same things, and after every dispatch the supervisor compares HEAD, refs and the content baseline and opens every changed file. A commit or push the hook missed is caught then, after the fact.
 
-None of this is full read-only enforcement: Bash stays live in every lane, and a plugin cannot sandbox a shell. An authenticated CLI can still reach the outside world, and the content baseline cannot see commits, pushes or external state. The errand agent has Write, Edit, NotebookEdit and Agent removed but keeps every MCP server the session carries, writable ones included. MCP schemas are deferred, so this costs about zero tokens until one is called. The advisory lanes and the inspector list a closed `tools:` set, which withholds every MCP server (verified: an agent pinned to `Read, Glob, Grep, Bash` sees no MCP at all). The Agent tool takes no tools parameter, so a lane's reach is fixed in its agent file; `mcpServers:` in a plugin agent file is ignored.
+When boss itself runs `git push`, the hook counts every line that has not shipped yet, including work from earlier chats, new files and edits not committed yet, but not lockfiles. A push of 100 lines or fewer is never stopped. A larger one that no reader has read in full is stopped once, with the number. The same command runs the second time, and "push anyway" from you skips the stop. If unread work went out and boss's reply does not say so, the reply goes back once. For `gh pr merge`, or when git cannot give a count within 10 seconds, the hook goes by whether a builder's work in this chat is still unread. It does not see deploy commands or merges made through other tools.
+
+None of this is full read-only enforcement: Bash stays live in every lane, and a plugin cannot sandbox a shell. An authenticated CLI can still reach the outside world, and the content baseline cannot see commits, pushes or external state. The errand agent has Write, Edit, NotebookEdit and Agent removed but keeps every MCP server the session carries, writable ones included. MCP schemas are deferred, so this costs about zero tokens until one is called. The advisory lanes, the inspector and the reader list a closed `tools:` set, which withholds every MCP server (verified: an agent pinned to `Read, Glob, Grep, Bash` sees no MCP at all). The Agent tool takes no tools parameter, so a lane's reach is fixed in its agent file; `mcpServers:` in a plugin agent file is ignored.
 
 </details>
 

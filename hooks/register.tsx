@@ -4,8 +4,8 @@ import type { EngineInterface, Hook, Register } from 'claude-code'
 import type { BossLaneState, BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLiveState } from '../types'
 import { outsideRun, readContract, readInspection, readQuestions, readStatus, short } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
-import { bashRule, clean, inRoots, inScratch, scratchRoot, within, type Roots } from './guard'
-import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, OPEN_NUDGE, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, withLessons, withoutCode } from './learn'
+import { bashRule, clean, inRoots, inScratch, scratchRoot, shipsOf, within, type Roots } from './guard'
+import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, OPEN_NUDGE, PUSH_UNREAD, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, SHIP_UNREAD, SHIPPED_UNREAD, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -23,6 +23,8 @@ const taskLane = atom(
   { lane: null, need: 0, sent: 0, dispatched: false, reads: 0, nudged: false, reminded: false, asking: false },
   { shape: 'lane-1' },
 )
+// When each repo's last push or merge ran, by its folder ('' when not known); kept over a reload.
+const ships = atom({ plugin: 'boss', key: 'ships' } as const, {})
 // Hidden stays hidden (across runs and sessions) until /boss-live; the status line says how.
 const HIDDEN_HINT = 'boss-live hidden · type /boss-live'
 async function setHidden($: $, value: boolean) {
@@ -37,6 +39,7 @@ const LANES: Record<string, { phase: string; who: string; isReadOnly: boolean }>
   builder: { phase: 'building', who: 'builders', isReadOnly: false },
   'builder-deep': { phase: 'building', who: 'builders', isReadOnly: false },
   inspector: { phase: 'testing', who: 'inspectors', isReadOnly: true },
+  reader: { phase: 'testing', who: 'readers', isReadOnly: true },
   'fable-advisor': { phase: 'checking the plan', who: 'plan advisors', isReadOnly: true },
   advocate: { phase: 'checking the plan', who: 'advocates', isReadOnly: true },
   errand: { phase: 'looking up', who: 'errand agents', isReadOnly: true },
@@ -57,6 +60,8 @@ const LANE = new RegExp(
 // A standing preference names no lane for this task; neither does a quote.
 const STANDING = /\b(?:from now on|by default|always|going forward|this session)\b/i
 const QUOTED = /"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)/g
+// The person's own word to ship without the read.
+const SHIP_ANYWAY = /\b(?:push|merge|ship|deploy)\b[^.?!\n]{0,40}\banyway\b/i
 const INLINE = /\b(?:do|keep|stay|work|run|fix)\s+(?:(?:it|this|that|them)\s+)?inline\b/i
 // A trailing offer ("want me to send it?") is no question to the person: the dispatch is still owed.
 const OFFER = /\b(?:want me to|like me to|shall I|should I|do you want|anything else)\b/i
@@ -70,6 +75,7 @@ const ROLE: Record<string, string> = {
   builder: 'Builder',
   'builder-deep': 'Builder',
   inspector: 'Inspector',
+  reader: 'Reader',
   'fable-advisor': 'Plan critic',
   advocate: 'Debater',
   errand: 'Researcher',
@@ -251,11 +257,11 @@ function readGoal(brief: string): string | null {
   return goal === undefined ? null : short(goal, 200)
 }
 
-// The brief's REPO folders, one per REPO line: the whole line when it is a folder, since paths
+// The brief's REPO folders (or its PARTS), one per line: the whole line when it is a folder, since paths
 // hold spaces, else the line cut at its note (" (", " — ", " - ", " # "), longest cut first.
-async function readRepos($: $, brief: string): Promise<string[]> {
+async function readRepos($: $, brief: string, label?: 'PARTS'): Promise<string[]> {
   const found: string[] = []
-  for (const line of repoLines(brief)) {
+  for (const line of repoLines(brief, label)) {
     const cuts = [...line.matchAll(/ \(| — | - | # /g)].map(m => line.slice(0, m.index).trim()).reverse()
     let pick = cuts.at(-1) ?? line
     for (const one of [line, ...cuts]) {
@@ -418,7 +424,7 @@ async function unproven($: $, answer: string, asked: boolean, sent: Set<string>)
   if (verdict !== null && (proof?.verdict === 'FAIL' ? /still failing/i : /I didn['’]t check/i).test(answer)) sent.add(verdict)
   const due = [...open, ...(verdict !== null && !sent.has(verdict) ? [verdict] : [])]
   // A reply that says NOT CHECKED, FAIL or that it was not tried the way the person would settles what is due so far.
-  if (/\bNOT CHECKED\b|\bFAIL\b/.test(answer) || /not tried the way you['’]d use it/i.test(answer)) {
+  if (/\bNOT CHECKED\b|\bFAIL\b/.test(answer) || /not tried the way you['’]d use it|built, not tried/i.test(answer)) {
     due.forEach(id => sent.add(id))
     return null
   }
@@ -427,6 +433,68 @@ async function unproven($: $, answer: string, asked: boolean, sent: Set<string>)
   if (due.length === 0) return null
   due.forEach(id => sent.add(id))
   return NO_PASS
+}
+
+// Counts what a push from folder $1 would send, by inspect.md's Release read base: prints the repo's top folder, then the
+// lines added and deleted since it, the working tree and untracked text files included, lockfiles left out.
+const COUNT_UNSHIPPED = String.raw`
+export LC_ALL=C
+top=$(git -C "$1" rev-parse --show-toplevel) && cd "$top" || exit 1
+base=$(git merge-base HEAD '@{push}' || git -c push.default=current merge-base HEAD '@{push}' || git merge-base HEAD origin/HEAD) || {
+  test -z "$(git for-each-ref --count=1 refs/remotes)" && base=$(git hash-object -t tree /dev/null)
+} || exit 1
+set -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml'
+tracked=$(git -c diff.autoRefreshIndex=false diff --no-ext-diff --numstat "$base" -- "$@") || exit 1
+echo "$top"
+{ printf '%s\n' "$tracked"; git ls-files -o --exclude-standard -z -- "$@" | xargs -0 grep -hIc '' --; } | awk '{ n += $1 + $2 } END { print n + 0 }'
+`
+const FREE_LINES = 100
+// Null when git cannot say, or takes too long.
+async function unshipped($: $, folder: string): Promise<{ repo: string; lines: number } | null> {
+  try {
+    const ran = await $.process.run(['sh', '-c', COUNT_UNSHIPPED, 'sh', folder], { timeoutMs: 10_000 })
+    const [, repo, lines] = /^(\/.*)\n(\d+)\s*$/.exec(ran.stdout) ?? []
+    return ran.exitCode !== 0 || repo === undefined ? null : { repo, lines: Number(lines) }
+  } catch {
+    return null
+  }
+}
+
+// What a push or merge from `repo` (null: not known) would send out unread since its last one: builds (Codex's too)
+// that ended after the last full read, and the latest reader when it did not open every part.
+async function unread($: $, repo: string | null, shippedAt: number) {
+  // An agent whose brief named other repos has no part in this one.
+  const all = Object.entries((await read($, live)).agents).filter(([, a]) => repo === null || a.repos === undefined || a.repos.some(one => within(repo, one) || within(one, repo)))
+  const isFull = (a: BossLiveJob) => a.endedAt !== undefined && a.stopped !== true && (a.parts?.length ?? 0) > 0 && a.opened?.length === a.parts?.length
+  const readers = all.filter(([, a]) => a.lane === 'reader')
+  const readAt = Math.max(shippedAt, ...readers.filter(([, a]) => isFull(a)).map(([, a]) => a.partsAt ?? 0))
+  const builds = all.filter(([, a]) => (isBuilder(a.lane) || (a.lane === 'codex' && a.phase === 'building')) && (a.endedAt ?? -1) > readAt).map(([id]) => id)
+  const latest = readers.filter(([, a]) => a.startedAt > shippedAt).sort(([, a], [, b]) => a.startedAt - b.startedAt).at(-1)
+  const open = latest === undefined || isFull(latest[1]) ? null : { id: latest[0], left: (latest[1].parts?.length ?? 0) - (latest[1].opened?.length ?? 0) }
+  return { builds, open, wasRead: readAt > shippedAt }
+}
+
+// One push or merge: what its refusal is owed for (`due`, by id), the size when counted, and whether it goes out unread.
+async function shipment($: $, ship: { folder: string | null; isPush: boolean }) {
+  const size = ship.isPush && ship.folder !== null ? await unshipped($, ship.folder) : null
+  const repo = size?.repo ?? ship.folder
+  const at = await read($, ships)
+  const { builds, open, wasRead } = await unread($, repo, repo === null ? Math.max(-1, ...Object.values(at)) : (at[repo] ?? -1))
+  const isDue = size === null ? builds.length > 0 || open !== null : size.lines > FREE_LINES && (!wasRead || builds.length > 0)
+  const ids = [...(size === null ? [] : [`push:${repo}`]), ...builds, ...(open === null ? [] : [open.id])]
+  return { repo, lines: size?.lines ?? null, builds, left: open?.left ?? 0, due: isDue ? ids : [], isUnread: isDue && !wasRead && (size !== null || builds.length > 0) }
+}
+
+// A part counts as opened only by a Read of the whole file that worked; /tmp and /private/tmp are one folder.
+async function openPart($: $, id: string, path: string) {
+  const full = clean(path)
+  if (full === null) return
+  await update($, live, s => {
+    const reader = s.agents[id]
+    const part = reader?.parts?.find(one => within(full, one))
+    if (reader === undefined || part === undefined || reader.opened?.includes(part)) return s
+    return { ...s, agents: { ...s.agents, [id]: { ...reader, opened: [...(reader.opened ?? []), part] } } }
+  })
 }
 
 // The session's scratch root: its scratchpad, else its claude-N TMPDIR (null: neither).
@@ -945,6 +1013,10 @@ export const register: Register = on => {
   // An inspector brief's shape is refused once per owed builder, or once a turn when none is owed.
   const shaped = new Set<string>()
   let isShapedThisTurn = false
+  // What a push was already refused for (a repo's size, builds, readers), and whether a reply still owes the word
+  // that it went out unread. shortcut: a reload forgets them, so a push may be refused once more.
+  const shipTold = new Set<string>()
+  let owesShipWord = false
   // The live-write reminder goes beside one main-session call a turn.
   let isWriteToldThisTurn = false
   on('session.start', async ($, e, next) => {
@@ -1000,8 +1072,8 @@ export const register: Register = on => {
       const why = await repoProblem($, repo)
       if (why !== null) return { deny: `boss-live: REPO ${repo} is ${why} — brief the project's own folder` }
     }
-    // An agent that writes or tests must know which repo: one once inspected the wrong one.
-    if (lane !== undefined && isBuilder(lane) && !hasRepo(e.prompt)) return { deny: NEED_REPO }
+    // An agent that writes, reads a release or tests must know which repo: one once inspected the wrong one.
+    if (lane !== undefined && (isBuilder(lane) || lane === 'reader') && !hasRepo(e.prompt)) return { deny: NEED_REPO }
     // An inspector's first brief is the person's words only: a missing REPO is refused every time, the
     // shape once, so the next try passes even if still mis-shaped. Either refusal uses up the shape's.
     if (lane === 'inspector') {
@@ -1013,6 +1085,9 @@ export const register: Register = on => {
         return { deny: INSPECTOR_BRIEF }
       }
     }
+    const folders = lane === 'reader' ? await readRepos($, e.prompt, 'PARTS') : []
+    const lists = await Promise.all(folders.map(async dir => (await $.fs.list(dir).catch(() => [])).filter(f => f.name.endsWith('.txt')).map(f => ({ path: `${dir}/${f.name}`, at: f.mtimeMs }))))
+    const parts = lists.flat()
     // The owner's lessons, read from disk at each dispatch, so one learned mid-run reaches the next agent.
     const prompt = lane === undefined ? e.prompt : withLessons(e.prompt, await recall($, lane))
     const ran = await next(prompt === e.prompt ? e : { ...e, prompt })
@@ -1038,6 +1113,7 @@ export const register: Register = on => {
         description: e.description,
         startedAt: await $.clock.now(),
         ...(repos.length === 0 ? {} : { repos }),
+        ...(parts.length === 0 ? {} : { parts: parts.map(p => p.path), partsAt: Math.min(...parts.map(p => p.at)) }),
       }, isBuilder(lane) ? readGoal(e.prompt) : null)
     }
 
@@ -1229,8 +1305,14 @@ export const register: Register = on => {
     // Read even on a reply after a send-back: the offer is the reply's, not the check's.
     await offer($, answer)
     // A question waits for the person's next message, which then keeps the lane.
-    if (asksPerson(answer)) await update($, taskLane, n => ({ ...n, asking: true }))
-    if (e.stop_hook_active || s.blocked) return ran
+    const isAsking = asksPerson(answer)
+    if (isAsking) await update($, taskLane, n => ({ ...n, asking: true }))
+    // Unread work went out: read on a reply after a send-back too, since the push may have come after it.
+    if (/not read before the push/i.test(answer)) owesShipWord = false
+    const isLast = !isAsking && Object.values((await read($, live)).jobs).every(job => job.lane === 'command')
+    const ship = owesShipWord && isLast ? [SHIPPED_UNREAD] : []
+    if (ship.length > 0) owesShipWord = false
+    if (e.stop_hook_active || s.blocked) return ship.length === 0 ? ran : { ...ran, block: SHIPPED_UNREAD }
     const hasPicker = await $.tool.list().then(tools => tools.some(t => t.name === 'AskUserQuestion'), () => false)
     const detail = asked !== null && DETAIL.test(asked.text)
     const reply = replyProblem(answer, { ...s, seen: seenCounts, detail }, hasPicker)
@@ -1240,7 +1322,7 @@ export const register: Register = on => {
     const n = await read($, taskLane)
     const lane = laneProblem(answer, n, n.asking || reply.includes(ASK_PICKER) || reply.includes(ASK_NUMBERED))
     // Every problem goes back in one message.
-    const problem = [...reply, ...(owed === null ? [] : [owed]), ...(lane === null ? [] : [lane])].join('\n')
+    const problem = [...reply, ...(owed === null ? [] : [owed]), ...(lane === null ? [] : [lane]), ...ship].join('\n')
     if (problem === '') return ran
     await update($, learn, now => ({ ...now, blocked: true }))
     // A lane or triage line goes back once for its task, so a later notice's reply is not sent back for it again.
@@ -1305,8 +1387,25 @@ export const register: Register = on => {
         const over = text === null ? null : overBudget(target, text, at, String(await $.fs.read(target).catch(() => '')))
         if (over !== null) return { deny: `boss-live: ${over} — trim or merge lessons, then write` }
       }
+      // The main session ships: refused once for what no reader read, unless the person said to ship anyway.
+      const isMainBash = e.agentId === undefined && e.tool === 'Bash' && (await read($, learn)).isBoss
+      const found = !isMainBash ? [] : shipsOf(e.command, await $.session.cwd().catch(() => null), (await $.env.get('HOME').catch(() => undefined)) ?? null)
+      const going = await Promise.all(found.map(ship => shipment($, ship)))
+      if (!SHIP_ANYWAY.test(asked?.text ?? '')) {
+        const owed = going.filter(one => one.due.some(id => !shipTold.has(id)))
+        owed.forEach(one => one.due.forEach(id => shipTold.add(id)))
+        const lines = owed.reduce((sum, one) => sum + (one.lines ?? 0), 0)
+        if (owed.length > 0) return { deny: lines > 0 ? PUSH_UNREAD(lines) : SHIP_UNREAD(new Set(owed.flatMap(one => one.builds)).size, owed[0]?.left ?? 0) }
+      }
       const ran = await bossCall($, e, next)
       const isDone = ran.deny === undefined && ran.isError !== true
+      if (isDone && going.length > 0) {
+        if (going.some(one => one.isUnread)) owesShipWord = true
+        const now = await $.clock.now()
+        await update($, ships, at => ({ ...at, ...Object.fromEntries(going.map(one => [one.repo ?? '', now])) }))
+        for (const one of going) shipTold.delete(`push:${one.repo}`)
+      }
+      if (isDone && e.agentId !== undefined && e.tool === 'Read' && e.offset === undefined && e.limit === undefined) await openPart($, e.agentId, e.file_path)
       if (ran.deny === undefined && path !== undefined) staleIf($, path)
       if (isDone && isLesson && e.agentId === undefined) await update($, learn, s => ({ ...s, wroteMemory: true }))
       if (isDone && target !== null && !isLesson) await countEdit($, target, e.agentId)

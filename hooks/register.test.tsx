@@ -4,6 +4,7 @@ import type { ModelCompleteResult, On } from 'claude-code'
 
 import { outsideRun } from './boss-text'
 import { cardSvg, type CardModel } from './card'
+import { shipsOf } from './guard'
 
 const BAND = {
   plugin: 'boss',
@@ -3293,7 +3294,7 @@ test('C1: a status --json call boss runs ends the job when it shows a finished s
 })
 
 const BUILDER_BACK =
-  "Boss: builder back. Read the full change; your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Then send the inspector with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; only after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE and REQUIRED (inspect.md). The report says in plain words whether it was tried the way the person would, and if not, why and what ran instead."
+  "Boss: builder back. List every changed file, new ones too, and open each; name any you did not. Your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Once the piece the person can try is finished (until then the report says `built, not tried`), send the inspector with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; only after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE, ACCESS and REQUIRED (inspect.md). The report says in plain words whether it was tried the way the person would, and if not, why and what ran instead."
 const AFTER_COMPACT =
   "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file. A build not yet inspected: read inspect.md before the inspector."
 const agentBack = ($: Engine) => $.classic.PostToolUse({ tool_name: 'Agent', tool_input: {}, tool_response: {}, tool_use_id: 'x' } as never)
@@ -3815,7 +3816,9 @@ test('S2: while boss works on after the last inspector, the card is reviewing an
   await twoPhases($, clock, 'Check the frontends', [25_000, 13 * 60_000 + 30_000], ['m5', 'm6'])
   // The last hand-back wakes boss, which pushes the branches and opens the pull requests.
   await begin($, 'm7', '<task-notification>Agent finished</task-notification>')
-  await $.tool.call({ tool: 'Bash', command: 'git push -u origin chore/deps' })
+  // The first send is refused once: no reader read the six builds.
+  expect(await push($, 'git push -u origin chore/deps')).toBe(SHIP(6, 0))
+  expect(await push($, 'git push -u origin chore/deps')).toBeUndefined()
   let drawn = await card($)
   expect(drawn?.alt).toContain('Boss: Reviewing the work. ')
   expect(drawn?.alt).not.toContain('Boss: Done')
@@ -4595,4 +4598,366 @@ test('T22: a boss session stored before the lane checks keeps its checks on', as
   )
   await ask($, 'm1', 'use sonnet: fix the typo')
   expect(await finalReply($, 'Fixed.')).toBe(LANE_SONNET)
+})
+
+// --- A push or merge in a boss session: one reader reads agent-built work in full first. ---
+const PARTS = '/private/tmp/claude-501/s/parts'
+const SHIP = (builds: number, parts: number) =>
+  `boss-live: this ships agent-built work no reader has read in full (${builds} builds, ${parts} parts unopened). Run inspect.md's Release read first. If these builds only fix its findings, send the same command again and it runs.`
+const SENDS = (lines: number) =>
+  `boss-live: this push sends ${lines} unshipped lines no reader has read in full. Run inspect.md's Release read first. If the new lines only fix its findings, send the same command again and it runs.`
+const SHIPPED_UNREAD =
+  'Boss: work no reader read in full went out and this reply does not say so. Say `not read before the push`.'
+const push = ($: Engine, command = 'git push') => bash($, command)
+// A boss session whose parts folder holds two parts beside the whole change, written when `parts.at` says.
+// `lines`: what each repo's count of unshipped lines says, by the folder asked about; none, git fails there.
+function shipping(on: On) {
+  const run = boss(on, e => (/broken/.test(`${e.command}${e.file_path}`) ? { result: {}, isError: true } : { result: {} }))
+  // The mock clock starts at 0: `now` follows it, and `write` stamps the parts with it.
+  let now = 0
+  const advance = (ms: number) => {
+    now += ms
+    return run.clock.advance(ms)
+  }
+  const lines: Record<string, number> = {}
+  const asked = companion(on, argv => {
+    const n = lines[argv.at(-1) ?? '']
+    return { value: n === undefined ? { exitCode: 1, stdout: '', stderr: 'fatal: not a git repository' } : { exitCode: 0, stdout: `${argv.at(-1)}\n${n}\n`, stderr: '' } }
+  })
+  const parts = { at: 0, names: ['app-001.txt', 'app-002.txt'], write() { this.at = now } }
+  on('fs.list', (_, e) =>
+    e.path === PARTS
+      ? { value: ['app.all', ...parts.names].map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: parts.at, isLink: false })) }
+      : { deny: `ENOENT: ${e.path}` })
+  return { ...run, clock: { advance }, parts, lines, asked }
+}
+const open = ($: Engine, file_path: string, agentId: string, range: object = {}) => $.tool.call({ tool: 'Read', file_path, agentId, ...range } as never)
+// A reader over parts written now; it opens the given ones whole and reports.
+async function reads($: Engine, run: ReturnType<typeof shipping>, files: string[], description = 'Read the release', repos: string[] = []) {
+  await run.clock.advance(1000)
+  run.parts.write()
+  const id = await spawn($, 'boss:reader', description, 'opus', `${repos.map(repo => `REPO: ${repo}\n`).join('')}PARTS: ${PARTS}`)
+  for (const file of files) await open($, file, id)
+  await $.turn.complete(done('FINDINGS: none', id))
+  await run.clock.advance(1000)
+  return id
+}
+const BOTH = [`${PARTS}/app-001.txt`, `${PARTS}/app-002.txt`]
+
+test('SH1: agent-built work no reader read: the push is refused once, then runs; a later build is owed on its own', async ($, on) => {
+  const { clock } = shipping(on)
+  await begin($, 'm1')
+  await built($)
+  await built($, 'Add logout')
+  expect(await push($)).toBe(SHIP(2, 0))
+  expect(await push($)).toBeUndefined()
+  await clock.advance(1000)
+  await built($, 'Add reset')
+  expect(await push($, 'gh pr merge 3')).toBe(SHIP(1, 0))
+  expect(await push($, 'gh pr merge 3')).toBeUndefined()
+})
+
+test('SH2: a reader that opened every part whole lets the push run, its parts named through /tmp or /private/tmp', async ($, on) => {
+  const run = shipping(on)
+  await begin($, 'm1')
+  await built($)
+  await reads($, run, BOTH.map(path => path.replace('/private/tmp', '/tmp')))
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Pushed. Built, not tried.')).toBeUndefined()
+})
+
+test('SH3: cat, a ranged Read or a Read that failed opens no part', async ($, on) => {
+  const run = shipping(on)
+  run.parts.names = ['app-001.txt', 'app-002.txt', 'app-003.txt', 'broken.txt']
+  await begin($, 'm1')
+  await built($)
+  await run.clock.advance(1000)
+  run.parts.write()
+  const id = await spawn($, 'boss:reader', 'Read the release', 'opus', `PARTS: ${PARTS}`)
+  await open($, `${PARTS}/app-001.txt`, id)
+  await bash($, `cat ${PARTS}/app-002.txt`, id)
+  await open($, `${PARTS}/app-002.txt`, id, { offset: 10 })
+  await open($, `${PARTS}/app-003.txt`, id, { limit: 10 })
+  await open($, `${PARTS}/broken.txt`, id)
+  await $.turn.complete(done('FINDINGS: none', id))
+  expect(await push($)).toBe(SHIP(1, 3))
+})
+
+test('SH4: an incomplete reader refuses the push once, also with no build owed; finished when woken, it refuses nothing', async ($, on) => {
+  const run = shipping(on)
+  await begin($, 'm1')
+  await built($)
+  const first = await reads($, run, BOTH.slice(0, 1))
+  expect(await push($)).toBe(SHIP(1, 1))
+  // Woken to open the rest, it is complete.
+  await $.turn.start({ text: 'Open the rest', turnId: 'r2', agentId: first })
+  await open($, BOTH[1] ?? '', first)
+  await $.turn.complete(done('FINDINGS: none', first))
+  expect(await push($)).toBeUndefined()
+  // A later reader that stopped short: nothing is owed, and the push still says so once.
+  await reads($, run, [], 'Read it again')
+  expect(await push($)).toBe(SHIP(0, 2))
+  expect(await push($)).toBeUndefined()
+})
+
+test('SH5: a build that fixes the reader\'s findings costs one repeated push, and the reply owes nothing', async ($, on) => {
+  const run = shipping(on)
+  await begin($, 'm1')
+  await built($)
+  await reads($, run, BOTH)
+  await built($, 'Fix the finding')
+  expect(await push($)).toBe(SHIP(1, 0))
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Pushed. Built, not tried.')).toBeUndefined()
+})
+
+test('SH6: parts written before a build ended do not cover it', async ($, on) => {
+  const run = shipping(on)
+  await begin($, 'm1')
+  const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  run.parts.write()
+  await run.clock.advance(1000)
+  await $.turn.complete(done('STATUS: DONE', b))
+  const id = await spawn($, 'boss:reader', 'Read the release', 'opus', `PARTS: ${PARTS}`)
+  for (const file of BOTH) await open($, file, id)
+  await $.turn.complete(done('FINDINGS: none', id))
+  expect(await push($)).toBe(SHIP(1, 0))
+})
+
+test('SH7: "push anyway" runs at once, and the reply says it was not read, or goes back once', async ($, on) => {
+  const { clock } = shipping(on)
+  await begin($, 'm1')
+  await built($)
+  await typed($, 'just push it anyway')
+  await begin($, 'm2', 'just push it anyway')
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Pushed. Built, not tried.')).toBe(SHIPPED_UNREAD)
+  expect(await finalReply($, 'Pushed. Built, not tried.')).toBeUndefined()
+  // Already out: a later inline push is not refused, and its reply owes nothing.
+  await clock.advance(1000)
+  await typed($, 'bump the version and push')
+  await begin($, 'm3', 'bump the version and push')
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Version bumped and pushed.')).toBeUndefined()
+
+  await clock.advance(1000)
+  await built($, 'Add logout')
+  await typed($, 'merge anyway')
+  await begin($, 'm4', 'merge anyway')
+  expect(await push($, 'gh pr merge 3 --squash')).toBeUndefined()
+  expect(await finalReply($, 'Merged; not read before the push. Built, not tried.')).toBeUndefined()
+})
+
+test('SH8: with the size unknown, a push runs on the second send, and "small change" does not settle the reply', async ($, on) => {
+  shipping(on)
+  await begin($, 'm1')
+  await built($)
+  expect(await push($)).toBe(SHIP(1, 0))
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Pushed, a small change. Built, not tried.')).toBe(SHIPPED_UNREAD)
+  expect(await finalReply($, 'Pushed. Built, not tried.')).toBeUndefined()
+})
+
+test('SH9: an inline-only push, a session boss never ran in, and another agent\'s push are never refused', async ($, on) => {
+  shipping(on)
+  expect(await push($)).toBeUndefined()
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  await begin($, 'm1')
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Pushed.')).toBeUndefined()
+  // An errand changes nothing; a running builder has handed nothing back.
+  await errand($, 'Look it up', 'haiku')
+  expect(await push($)).toBeUndefined()
+  await built($)
+  await spawn($, 'Explore', 'Look around')
+  expect(await bash($, 'git push', 'Look around-id')).toBeUndefined()
+})
+
+test('SH10: the reply check waits past a send-back, a question and a running agent, then fires once', async ($, on) => {
+  const { clock } = shipping(on)
+  await begin($, 'm1')
+  await built($)
+  expect(await push($)).toBe(SHIP(1, 0))
+  // Sent back for the unproven build, the turn goes on and pushes.
+  expect(await finalReply($, 'Login added.')).toBe(SENT_BACK)
+  expect(await push($)).toBeUndefined()
+  const next = async (answer: string) => (await $.classic.Stop({ stop_hook_active: true, last_assistant_message: answer })).block
+  expect(await next('Pushed. Which branch next?')).toBeUndefined()
+  const id = await spawn($, 'boss:errand', 'Watch the checks', 'haiku')
+  expect(await next('Pushed. Built, not tried.')).toBeUndefined()
+  await $.turn.complete(done('green', id))
+  expect(await next('Pushed. Built, not tried.')).toBe(SHIPPED_UNREAD)
+  expect(await next('Pushed. Built, not tried.')).toBeUndefined()
+  // With another send-back in the same reply, both go back in one message.
+  await clock.advance(1000)
+  await begin($, 'm2')
+  await built($, 'Add logout')
+  await push($)
+  await push($)
+  expect(await finalReply($, 'Pushed.')).toBe(`${SENT_BACK}\n${SHIPPED_UNREAD}`)
+})
+
+test('SH11: a Codex build is agent-built work; a Codex review is not', async ($, on) => {
+  const { clock } = shipping(on)
+  await begin($, 'm1')
+  await $.tool.call({ tool: 'Bash', command: `${COMPANION} task "review it"` })
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  expect(await push($)).toBeUndefined()
+  await clock.advance(1000)
+  await $.tool.call({ tool: 'Bash', command: `${COMPANION} task --write "build it"` })
+  expect(await push($)).toBe(SHIP(1, 0))
+})
+
+test('SH12: a push that failed shipped nothing, so its reply owes nothing', async ($, on) => {
+  shipping(on)
+  await begin($, 'm1')
+  await built($)
+  await push($, 'git push origin broken')
+  expect(await push($, 'git push origin broken')).toBeUndefined()
+  expect(await finalReply($, 'The push was rejected. Built, not tried.')).toBeUndefined()
+})
+
+test('SH13: a mid-queue reply that says built, not tried is not sent back', async ($, on) => {
+  shipping(on)
+  await begin($, 'm1')
+  await built($)
+  expect(await finalReply($, 'Part 1 of 3 is in: built, not tried.')).toBeUndefined()
+  expect(await finalReply($, 'Part 1 of 3 is in.')).toBeUndefined()
+})
+
+test('SH14: a reader needs REPO, only reads, and shows on the card by name', async ($, on) => {
+  shipping(on)
+  const bare = await $.agent.spawn({
+    tool_use_id: 't-bare', prompt: `PARTS: ${PARTS}`, description: 'bare', subagentType: 'boss:reader',
+    provider: { plugin: 'boss', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
+  })
+  expect((bare as { deny?: string }).deny).toBe('boss-live: add REPO: <absolute path> to the brief')
+  const id = await spawn($, 'boss:reader', 'Read the release', 'opus', `PARTS: ${PARTS}`)
+  expect((await edit($, '/repo/src/a.ts', id)).deny).toContain('readers may not write files')
+  expect(await bash($, 'git commit -m x', id)).toContain('readers may not run git commit')
+  expect((await card($))?.alt).toContain('Boss: Testing. 1 reader working')
+})
+
+test('SH15: an inspector\'s NOT TRIED and OLDER lines add no check to the card', async ($, on) => {
+  shipping(on)
+  await begin($, 'm1')
+  await built($)
+  await inspected($, 'Check login', `${PASSED}\n  tried: Close, Back\nNOT TRIED: Help: opens a new tab\nOLDER: Home: signs out\nNOT CHECKED: none`)
+  expect((await card($))?.alt).toContain('inspector passed 2 of 2')
+})
+
+test('SH16: shipsOf reads every part of a command for a push or a pull request merge, and the folder it acts on', () => {
+  for (const command of ['git push', 'git add . && git commit -m x && git push', 'git -C "/a b" push', 'gh pr merge 3', 'cd /repo; timeout 60 git push -u origin main 2>&1 | tail -5', 'GIT_TRACE=1 git push'])
+    expect(shipsOf(command, '/repo', '/home/me').length, command).toBe(1)
+  for (const command of ['grep "git push" f', 'git push --dry-run', 'git push -n origin main', 'git stash push', 'echo git push', 'gh pr view 3', 'git commit -m "git push"', 'git log'])
+    expect(shipsOf(command, '/repo', '/home/me'), command).toEqual([])
+  const folders: [string, (string | null)[]][] = [
+    ['git push', ['/repo']],
+    ['cd "/a b" && git push', ['/a b']],
+    ['(cd ../web && git push)', ['/web']],
+    ['git -C "/a b" push origin main', ['/a b']],
+    ['cd /x && git -C api push', ['/x/api']],
+    ['cd ~/app && git push', ['/home/me/app']],
+    ['git -C /a push && git -C /b push', ['/a', '/b']],
+    ['git -C "$R" push', [null]],
+    ['cd "$R" && git push', [null]],
+  ]
+  for (const [command, found] of folders) expect(shipsOf(command, '/repo', '/home/me').map(one => one.folder), command).toEqual(found)
+  expect(shipsOf('gh pr merge 3', '/repo', null)).toEqual([{ folder: '/repo', isPush: false }])
+})
+
+test('SH17: a one-line build over an unread 270-line release is refused with the whole size; "small change" does not settle it', async ($, on) => {
+  const { lines } = shipping(on)
+  lines['/repo'] = 271
+  await begin($, 'm1')
+  await built($)
+  expect(await push($)).toBe(SENDS(271))
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Pushed, a small change: one line. Built, not tried.')).toBe(SHIPPED_UNREAD)
+  expect(await finalReply($, 'Pushed, a small change: one line. Built, not tried.')).toBeUndefined()
+})
+
+test('SH18: 100 unshipped lines or fewer run at once, and the reply owes nothing; 101 is refused', async ($, on) => {
+  const { lines, clock } = shipping(on)
+  await begin($, 'm1')
+  for (const n of [0, 1, 100]) {
+    lines['/repo'] = n
+    await clock.advance(1000)
+    await built($, `Edit ${n}`)
+    expect(await push($), String(n)).toBeUndefined()
+    expect(await finalReply($, 'Pushed. Built, not tried.'), String(n)).toBeUndefined()
+  }
+  lines['/repo'] = 101
+  await clock.advance(1000)
+  expect(await push($)).toBe(SENDS(101))
+})
+
+test('SH19: over 100 lines with no build this session are refused once; each later ship starts over; never in a session without boss', async ($, on) => {
+  const { lines, clock, asked } = shipping(on)
+  lines['/repo'] = 283
+  expect(await push($)).toBeUndefined()
+  expect(asked).toEqual([])
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  await begin($, 'm1')
+  expect(await push($)).toBe(SENDS(283))
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Pushed; not read before the push.')).toBeUndefined()
+  await clock.advance(1000)
+  expect(await push($)).toBe(SENDS(283))
+  // The person's word wins over the count, and the reply still owes it.
+  await typed($, 'push it anyway')
+  await begin($, 'm2', 'push it anyway')
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Pushed.')).toBe(SHIPPED_UNREAD)
+})
+
+test('SH20: three repos read once, then pushed in turn, are never refused; a fourth the reader did not read is', async ($, on) => {
+  const run = shipping(on)
+  Object.assign(run.lines, { '/x/api': 400, '/x/web app': 300, '/x/jobs': 200, '/x/other': 150 })
+  await begin($, 'm1')
+  await built($)
+  await reads($, run, BOTH, 'Read the release', ['/x/api', '/x/web app', '/x/jobs'])
+  for (const command of ['git -C /x/api push', 'cd "/x/web app" && git push', 'git -C "/x/jobs" push']) {
+    expect(await push($, command), command).toBeUndefined()
+    await run.clock.advance(1000)
+  }
+  expect(await finalReply($, 'Pushed all three. Built, not tried.')).toBeUndefined()
+  expect(await push($, 'git -C /x/other push')).toBe(SENDS(150))
+  // Read already shipped: the next large change in a repo needs its own read.
+  expect(await push($, 'git -C /x/api push')).toBe(SENDS(400))
+})
+
+test('SH21: counted and read, a build that came after the parts is refused once with the size, then owes nothing', async ($, on) => {
+  const run = shipping(on)
+  run.lines['/repo'] = 283
+  await begin($, 'm1')
+  await reads($, run, BOTH)
+  await built($, 'Fix the finding')
+  expect(await push($)).toBe(SENDS(283))
+  expect(await push($)).toBeUndefined()
+  expect(await finalReply($, 'Pushed. Built, not tried.')).toBeUndefined()
+})
+
+test('SH22: one command that pushes two repos counts both; a pull request merge is never counted', async ($, on) => {
+  const { lines, asked } = shipping(on)
+  Object.assign(lines, { '/a': 150, '/b': 20, '/c': 130, '/repo': 500 })
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  await begin($, 'm1')
+  expect(await push($, 'git -C /a push; git -C /b push; git -C /c push')).toBe(SENDS(280))
+  const before = asked.length
+  expect(await push($, 'gh pr merge 3')).toBeUndefined()
+  expect(asked.length).toBe(before)
+})
+
+test('SH23: a ship is remembered over a reload: a reader from before it does not cover the next large push', async ($, on) => {
+  const run = shipping(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }) as never)
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  run.lines['/repo'] = 283
+  await begin($, 'm1')
+  await reads($, run, BOTH)
+  expect(await push($)).toBeUndefined()
+  await run.clock.advance(1000)
+  await $.session.start({ cwd: '/repo', surface: 'vscode' } as never)
+  expect(await push($)).toBe(SENDS(283))
 })

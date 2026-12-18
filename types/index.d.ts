@@ -3,6 +3,7 @@ export type BossLiveLane =
   | 'builder-deep'
   | 'errand'
   | 'inspector'
+  | 'reader'
   | 'fable-advisor'
   | 'advocate'
   | 'codex'
@@ -26,6 +27,10 @@ export type BossLiveJob = {
   stopped?: true
   // A Codex job's companion script and --cwd, from its launch: how the card asks its status.
   codex?: { script: string; cwd: string }
+  // A reader's: the part files its brief's PARTS folder held, when the first was written, and those it opened whole.
+  parts?: string[]
+  partsAt?: number
+  opened?: string[]
 }
 
 export type BossLiveResult = 'PASS' | 'FAIL' | 'NOT CHECKED'
@@ -107,6 +112,6 @@ export type BossLaneState = {
 
 declare module 'claude-code' {
   interface PluginState {
-    boss: { live: Shaped<BossLiveState>; isHidden: boolean; learn: Shaped<BossLearnState>; lane: Shaped<BossLaneState> }
+    boss: { live: Shaped<BossLiveState>; isHidden: boolean; learn: Shaped<BossLearnState>; lane: Shaped<BossLaneState>; ships: Record<string, number> }
   }
 }
