@@ -2,7 +2,7 @@ Copyright (c) 2026 Mohamed Fayed (github.com/mefayed). Source: https://github.co
 
 # Inspect — acceptance check
 
-Read when SKILL.md's inspect trigger fires: at step 6 after each finished piece of dispatched work (builder lanes, Codex implementer runs, builds after a challenge), at step 7 (Release read), or on the user's command. Inline work dispatches nothing: you run the contract's first human test yourself at step 6, on the real path. One exception: inline work whose diff touches an Always-dispatch area (the user kept it inline, or triage missed it) is inspected like a dispatched build, with the HEAD you started from as BASELINE — you wrote it, so you cannot grade it.
+Read when SKILL.md's inspect trigger fires: at step 6 after each finished piece of dispatched work (builder lanes, Codex implementer runs, builds after a challenge), at step 7 (Release read), or on the user's command. Inline work dispatches nothing: you run the contract's first human test yourself at step 6, on the real path. Two exceptions: inline work whose diff touches an Always-dispatch area (the user kept it inline, or triage missed it), and inline work that grew past 3 files or 100 changed lines (unless the user said inline), are inspected like a dispatched build, with the HEAD you started from as BASELINE — you wrote it, so you cannot grade it.
 
 ## Trigger
 - Command form only, with the finished change as the object: "inspect it", "inspect this", "inspect the change/fix/build/branch/PR", "run the inspector", "QA it", "QA this".

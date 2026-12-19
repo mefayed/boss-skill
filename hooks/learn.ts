@@ -31,6 +31,17 @@ export const LANE_BACK = (model: string, sent = 0, need = 1) =>
   `Boss: the person named ${model} for this task, but ${sent === 0 ? `no ${model} agent ran` : `${sent} of the ${need} ${model} agents they named ran`}. Send the ${model} lane now with what you found in FACTS, and let it confirm or report WHY FAILED.`
 export const NO_AGENT =
   'Boss: this reply says `triage: errand` or `triage: dispatch`, but no agent ran this turn. Those mean an agent does the work, never you: send it now.'
+// The main session's own edits past the inline limit: told beside the call that passed it, sent back once in a final reply,
+// and an offer to ship them (or a builder's change) refused once in the picker.
+const filesText = (n: number) => `${n} file${n === 1 ? '' : 's'}`
+export const OWN_BIG = (files: number, lines: number) =>
+  `Boss: your own edits in this task are now ${filesText(files)} and ${lines} changed lines, past the inline limit (3 files, 100 lines). Pause editing. If work remains, your next step is a builder: put the current diff in FACTS and say what is left. Then send the inspector (inspect.md) over the whole change before you say it is done. If only a few mechanical lines are left, finish them, then send the inspector.`
+export const OWN_BACK = (files: number, lines: number) =>
+  `Boss: your own change (${filesText(files)}, ${lines} changed lines) is past the inline limit, has no inspector PASS since its last edit, and this reply does not say so. Send the inspector (inspect.md), or say in plain words: \`Not tried the way you'd use it, because <reason>. What I ran instead: <check> → <result>\`.`
+export const SHIP_ASK =
+  'boss-live: this question offers to ship a change no inspector has passed. Send the inspector first (inspect.md), or say `built, not tried` and why in the question. The same question sent again goes through.'
+export const TRIAGE_DUE =
+  'Boss: first edit of this task. If you have not printed its `triage:` line yet, print it now (`triage: dispatch`, `triage: inline` or `triage: errand`).'
 export const NEED_REPO = 'boss-live: add REPO: <absolute path> to the brief'
 export const INSPECTOR_BRIEF =
   "boss-live: inspector brief needs REPO: <absolute path> and ASK: (the person's messages, verbatim, from the run file), plus SCRATCH: and the READ-ONLY line, nothing else; CONTRACT, BASELINE and REQUIRED go in the second message (inspect.md)"
@@ -289,3 +300,43 @@ export function replyProblem(answer: string, turn: Turn, hasPicker = false): str
 
 // The person asked for the long form: "explain", "more detail", "in detail", "full", "why".
 export const DETAIL = /\b(?:explain\w*|more details?|in detail|full|fully|why)\b/i
+
+// Whether a picker question offers to ship boss's work ("Shall I merge it?", or "Push to main" under "What next?"). What
+// is shipped must be named as work or a place, so "merge duplicate contacts" and "push notifications" are no offer, and
+// neither is anything unclear.
+const VERB = String.raw`\b(?:merge|push|ship|deploy|release|publish|commit|land)\b`
+const ENDS = String.raw`(?=\s*(?:$|[?.,;:!()"'\x60–—-]|\b(?:now|and|then|or|first|today|before|after|once|anyway|so|branch|server)\b))`
+const PLACE = String.raw`(?:the\s+)?(?:main|master|trunk|develop|development|dev|staging|stage|prod|production|live|remote|origin|upstream|github|gitlab|npm|everyone|(?:all\s+)?(?:users|customers)|\x60?[\w.-]+\/[\w./-]+)${ENDS}`
+const PR = String.raw`(?:PR|MR|pull\s+request|merge\s+request)`
+const WORK = String.raw`(?:the|my|your|our|this|that|these|those|all|a)\s+(?:(?!(?:to|in|into|on|from|of|and|or)\b)[\w/.-]+\s+){0,3}(?:changes?|branch|${PR}|fix(?:es)?|feature|work|code|commits?|release|version|update|build|app|site|package|worktree)`
+const SHIPS = [
+  String.raw`${VERB}\s*(?:$|[?.;:!()–—])`,
+  String.raw`${VERB}\s*(?:[,+&/]|\band\b|\bthen\b)[\s,]*(?:(?:and|then|also)\s+)*(?:${VERB}|open\s+(?:a|the)\s+${PR}|(?:delete|remove|close)\s+(?:the|its)\s+(?:branch|worktree|${PR}))`,
+  String.raw`${VERB}\s+(?:it|this|that|everything|all|now|live|today|${WORK}|${PR}|#\d+|main|master|develop|staging|production|prod|v?\d[\w.]*)${ENDS}`,
+  String.raw`${VERB}\s+(?:[^\s?.!,;]+\s+){0,5}(?:to|into|in|on|onto)\s+${PLACE}`,
+  String.raw`\bdeploy\s+(?!(?:a|an|or|and|buttons?|scripts?|keys?|order|steps?|pages?|jobs?|logs?|configs?|hooks?|times?|dates?|names?|notes?)\b)\w(?![^?]*\bor\b)`,
+  String.raw`\bgo\s+live\b`,
+  String.raw`\broll\s+(?:it|this|that)\s+out\b`,
+  String.raw`\b(?:put|get|move|send|take|bring)\s+(?:it|this|that|everything)\s+(?:live\b|(?:on|to|in|into|onto)\s+${PLACE})`,
+  String.raw`\b(?:open|create|make|raise|submit)\s+(?:a|the)\s+(?:draft\s+)?${PR}\b`,
+].join('|')
+const ASKER = /\b(?:(?:shall|should|may|can|could|do|will)\s+(?:I|we|boss)|(?:ok|okay|fine|good)\s+if\s+(?:I|we)|(?:want|like|ready|ok|okay|safe|good|time)\s+(?:(?:for\s+)?(?:me|us)\s+)?to)\s+/gi
+const JOINED = new RegExp(String.raw`(?:^(?:(?:also|now|then|just|first|go\s+ahead\s+and)\s+)*|\b(?:and|then|or)\s+|[,&+]\s*)(?:${SHIPS})`, 'i')
+const LEADS = new RegExp(String.raw`^\W*(?:(?:yes|yep|ok|okay|sure|go|ahead|then|now|and|just|please|i|we|i['’]ll|we['’]ll|will)\b[\s,:–—-]*)*(?:${SHIPS})`, 'i')
+// "All green, ship it?"
+const TAIL = new RegExp(String.raw`(?:,|\band\b|\bthen\b)\s*${VERB}\s+(?:it|this|now)(?:\s+(?:to|into|on)\s+${PLACE}|${ENDS})`, 'i')
+const PASSIVE = new RegExp(String.raw`\b(?:should|shall|can|may)\s+(?:it|this|that|${WORK})\s+be\s+(?:merged|pushed|shipped|deployed|released|published|committed)\b`, 'i')
+// The question asks what to do with finished work, so its options may offer to ship.
+const CHOICE = /\b(?:where|which|when|who|whose|date|day|time|host\w*|button|label|text|say|call(?:ed)?|named?)\b/i
+const NEXT = /\b(?:next|now what|from here|proceed|go ahead|go on|continue|finish|wrap up|how do you want|what do you want|what would you like|what (?:should|shall|do) (?:I|we|boss) do|ready|ok|okay)\b/i
+const FINISHED = /\b(?:built|done|finished|tested|pass(?:es|ed)|ready|complete|works)\b/i
+export function offersShip(question: string, options: string[]): boolean {
+  const sentences = (text: string) => text.slice(0, 4000).split(/(?<=[.!?:;])\s+|\n+/).map(one => one.trim())
+  const asks = sentences(question)
+  const isOffer = (one: string) =>
+    [...one.matchAll(ASKER)].some(m => JOINED.test(one.slice(m.index + m[0].length))) || PASSIVE.test(one) || (one.endsWith('?') && (LEADS.test(one) || TAIL.test(one)))
+  if (asks.some(isOffer)) return true
+  const asking = asks.findLast(one => one.endsWith('?')) ?? asks.at(-1) ?? ''
+  if (CHOICE.test(asking) || !(NEXT.test(asking) || FINISHED.test(question))) return false
+  return options.flatMap(sentences).some(one => LEADS.test(one) || JOINED.test(one))
+}

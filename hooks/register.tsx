@@ -4,8 +4,8 @@ import type { AgentSpawnResult, EngineInterface, Hook, Register } from 'claude-c
 import type { BossLaneState, BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLiveState } from '../types'
 import { LIGHT_TOOLS, namesMore, outsideRun, readContract, readInspection, readQuestions, readStatus, readTools, sendsOut, short } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
-import { bashRule, clean, inRoots, inScratch, scratchRoot, shipsOf, within, type Roots } from './guard'
-import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, HAND_BACK, HANDOFF_FAILED, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, isNoted, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, OPEN_NUDGE, PUSH_UNREAD, REWRITE, overBudget, places, readNow, recall, repoLines, replyProblem, resultText, SAVE_FAILED, SAVE_NOTES, SHIP_UNREAD, SHIPPED_UNREAD, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, withLessons, withoutCode } from './learn'
+import { bashRule, clean, inRoots, inScratch, parse, scratchRoot, shipsOf, within, type Roots, type Segment } from './guard'
+import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, HAND_BACK, HANDOFF_FAILED, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, isNoted, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, offersShip, OPEN_NUDGE, OWN_BACK, OWN_BIG, PUSH_UNREAD, REWRITE, overBudget, places, readNow, recall, repoLines, replyProblem, resultText, SAVE_FAILED, SAVE_NOTES, SHIP_ASK, SHIP_UNREAD, SHIPPED_UNREAD, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, TRIAGE_DUE, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -67,6 +67,25 @@ const INLINE = /\b(?:do|keep|stay|work|run|fix)\s+(?:(?:it|this|that|them)\s+)?i
 const OFFER = /\b(?:want me to|like me to|shall I|should I|do you want|anything else)\b/i
 // A reply line that promises an agent; four spaces or a tab in is an indented code block.
 const TRIAGE = /^ {0,3}(?:[*_]+[ \t]*)?triage:[ \t]*(?:errand|dispatch)\b/im
+const TRIAGED = /^ {0,3}[*_`]*triage:/im
+// The whole change, said in plain words to be untried: "Not tried.", "I haven't tried it yet", "This is untested." Words
+// about a part of it ("I haven't tried Safari", "Safari: not tried") are none.
+const UNTRIED = new RegExp(
+  [
+    String.raw`(?:(?:^|[.!?]\s)[\s>*_-]*|\b(?:built|done|implemented|added|fixed|changed|written|finished|ready)\b[\s,;(–—-]*(?:(?:but|and)\s+)?)(?:still\s+)?(?:not\s+(?:yet\s+)?(?:tried|tested)|untested|untried)`,
+    String.raw`\bI\s+(?:still\s+)?(?:have\s+not|haven['’]t|did\s+not|didn['’]t|never)\s+(?:yet\s+)?(?:tried|tested|try|test)\s+(?:it|this|that|the\s+(?:change|fix|feature|work))`,
+    String.raw`\b(?:this|it|the\s+(?:change|fix|feature|work))\s+(?:(?:is|was)(?:\s+still)?\s+(?:untested|untried)|(?:is|was|has)(?:\s+still)?(?:\s+not|n['’]t)(?:\s+(?:yet|been))*\s+(?:tried|tested))`,
+  ].map(one => `(?:${one})`).join('|').replace(/^/, '(?:').concat(String.raw`)(?:\s+(?:yet|out|myself))*[*_]*(?=\s*(?:$|[.!?,;)]|(?:because|since|as)\b|[:(–—-]\s*(?:because|no|there|I)\b))`),
+  'im',
+)
+// A reply that says plainly the change was not proven. A word inside backticks is a name, not a verdict.
+const saysUnproven = (text: string) => /not tried the way you['’]d use it|built, not tried/i.test(text) || /\bNOT CHECKED\b|\bFAIL\b/.test(withoutCode(text)) || UNTRIED.test(withoutCode(text))
+// A short yes to what boss's reply offered goes on with the same task, and so does being told to go on.
+// "ok now fix the footer" and "continue button is broken" are new asks, so those words take only the ones listed.
+const YES = /^\s*(?:(?:yes|yep|yeah|sure|do it)\b\W*(?:\w+(?:\W+|$)){0,4}|(?:ok|okay|go|please)\b\W*(?:(?:yes|sure|go|ahead|do|it|that|so|for|both|all|please|thanks)(?:\W+|$))*)$/i
+const GO_ON = /^\s*(?:please\s+)?(?:continue|go on|carry on|keep going|resume|finish)\b\W*(?:(?:with|the|it|this|that|them|on|from|where|you|we|left|off|stopped|rest|work|working|task|job|build|building|change|fix|now|then|please|up|all)(?:\W+|$))*$/i
+// A command that is no ask: a bare one, or one that only sets up the chat.
+const SETUP = /^\s*\/(?:(?:compact|model|effort|config)(?:\s|$)|(?!boss(?::boss|:mode|:grow)?\s*$)[\w:-]+\s*$)/
 // Bash that reads or searches the project; never git (the step-3 baseline) or a check run.
 const BASH_READ = /^(?:(?:cat|head|tail|grep|rg|find|ls|wc)\b|sed\s+-n\b)/
 const CHECK_TONE: Record<BossLiveResult, string> = { PASS: 'success', FAIL: 'error', 'NOT CHECKED': 'warning' }
@@ -241,15 +260,16 @@ function pathOf(e: object): string | undefined {
   return typeof path === 'string' ? path : undefined
 }
 const TESTS =
-  /(?:^|[\s;&|(])(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|bun\s+test|jest|vitest|pytest|py\.test|mocha|rspec|phpunit|playwright\s+test|go\s+test|cargo\s+test|deno\s+test|claude\s+plugin\s+test|python3?\s+-m\s+(?:pytest|unittest)|make\s+test)\b/
+  /(?:^|[\s;&|(])(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|bun\s+test|jest|vitest|pytest|py\.test|mocha|rspec|phpunit|playwright\s+test|go\s+test|cargo\s+test|deno\s+test|node\s+--test|claude\s+plugin\s+test|python3?\s+-m\s+(?:pytest|unittest)|make\s+test)\b/
 // The tally in a test run's summary, in the common formats; null when there is none.
 export function testCounts(out: string): string | null {
   const last = (pattern: RegExp) => {
     const found = [...out.matchAll(pattern)].pop()
     return found === undefined ? null : Number(found[1])
   }
-  let pass = last(/(\d+)\s+(?:passed|passing|pass)\b/gi)
-  const fail = last(/(\d+)\s+(?:failed|failing|fail|failures?)\b/gi) ?? last(/Failures:\s*(\d+)/g)
+  // Node's own runner says "ℹ pass 20" (or "# pass 20").
+  let pass = last(/(\d+)\s+(?:passed|passing|pass)\b/gi) ?? last(/^[ℹ#] pass (\d+)/gm)
+  const fail = last(/(\d+)\s+(?:failed|failing|fail|failures?)\b/gi) ?? last(/Failures:\s*(\d+)/g) ?? last(/^[ℹ#] fail (\d+)/gm)
   // rspec counts examples; phpunit says "OK (7 tests" or "Tests: 7".
   const total = last(/(\d+)\s+examples?\b/gi) ?? last(/OK \((\d+) tests?/g) ?? last(/Tests:\s*(\d+),/g)
   if (pass === null && total !== null) pass = total - (fail ?? 0)
@@ -456,10 +476,10 @@ async function builderBack($: $, told: Set<string>): Promise<string[]> {
   return owed.length === 0 ? [] : [BUILDER_BACK]
 }
 
-// A final reply, no agent running and nothing asked, after a build with no inspector PASS that does not
-// say NOT CHECKED, FAIL or not tried: sent back once per unproven builder, and once per NOT CHECKED or FAIL verdict.
-async function unproven($: $, answer: string, asked: boolean, sent: Set<string>): Promise<string | null> {
-  const { jobs, proof, agents } = await read($, live)
+// What no inspector has passed and no reply has said so: each builder's change, a NOT CHECKED or FAIL verdict, and
+// boss's own change past the inline limit, by id. `text` that says NOT CHECKED, FAIL or not tried settles what is due so far.
+async function stillDue($: $, text: string, sent: Set<string>): Promise<string[]> {
+  const { proof, agents } = await read($, live)
   // A builder is proven only by a verdict that came after it, never by an inspector merely starting.
   const doneAt = Math.max(passedAt, proof?.verdict != null ? (proof.doneAt ?? -1) : -1)
   const open = Object.entries(agents)
@@ -468,20 +488,28 @@ async function unproven($: $, answer: string, asked: boolean, sent: Set<string>)
   // A stored NOT CHECKED or FAIL verdict counts once, keyed by when it came, so later chat turns are never nagged.
   const verdict = proof?.verdict === 'NOT CHECKED' || proof?.verdict === 'FAIL' ? `verdict:${proof.doneAt}` : null
   // The verdict alone is also settled by its own plain report: a passed test naming what did not run, or a fail left open.
-  if (verdict !== null && (proof?.verdict === 'FAIL' ? /still failing/i : /I didn['’]t check/i).test(answer)) sent.add(verdict)
-  const due = [...open, ...(verdict !== null && !sent.has(verdict) ? [verdict] : [])]
-  // A reply that says NOT CHECKED, FAIL or that it was not tried the way the person would settles what is due so far.
-  if (/\bNOT CHECKED\b|\bFAIL\b/.test(answer) || /not tried the way you['’]d use it|built, not tried/i.test(answer)) {
-    due.forEach(id => sent.add(id))
-    return null
+  if (verdict !== null && (proof?.verdict === 'FAIL' ? /still failing/i : /I didn['’]t check/i).test(text)) {
+    sent.add(verdict)
+    if (isOwnDue(proof, sent) && (proof?.doneAt ?? -1) >= ownWork.changedAt) sent.add(ownWork.key)
   }
-  // A background command is no agent: it never stands in for the inspector.
-  if (asked || Object.values(jobs).some(job => job.lane !== 'command') || QUESTION.test(withoutCode(answer))) return null
-  if (due.length === 0) return null
+  const due = [...open, ...(verdict !== null && !sent.has(verdict) ? [verdict] : []), ...(isOwnDue(proof, sent) ? [ownWork.key] : [])]
+  if (!saysUnproven(text)) return due
   due.forEach(id => sent.add(id))
-  return NO_PASS
+  return []
+}
+// A final reply, no agent running and nothing asked, with something still due: sent back once for each.
+async function unproven($: $, answer: string, asked: boolean, sent: Set<string>): Promise<string | null> {
+  const due = await stillDue($, answer, sent)
+  // A background command is no agent: it never stands in for the inspector.
+  if (Object.values((await read($, live)).jobs).some(job => job.lane !== 'command') || QUESTION.test(withoutCode(answer))) return null
+  // A picker answered earlier in the turn excuses no reply about boss's own change; a reply that asks does.
+  const now = due.filter(id => (id === ownWork.key ? !asksPerson(answer) && !ownWork.isParked : !asked))
+  if (now.length === 0) return null
+  now.forEach(id => sent.add(id))
+  return now.every(id => id === ownWork.key) ? OWN_BACK(ownWork.files, ownWork.lines) : NO_PASS
 }
 
+const NO_LOCKS = "':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml'"
 // Counts what a push from folder $1 would send, by inspect.md's Release read base: prints the repo's top folder, then the
 // lines added and deleted since it, the working tree and untracked text files included, lockfiles left out.
 const COUNT_UNSHIPPED = String.raw`
@@ -490,7 +518,7 @@ top=$(git -C "$1" rev-parse --show-toplevel) && cd "$top" || exit 1
 base=$(git merge-base HEAD '@{push}' || git -c push.default=current merge-base HEAD '@{push}' || git merge-base HEAD origin/HEAD) || {
   test -z "$(git for-each-ref --count=1 refs/remotes)" && base=$(git hash-object -t tree /dev/null)
 } || exit 1
-set -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml'
+set -- . ${NO_LOCKS}
 tracked=$(git -c diff.autoRefreshIndex=false diff --no-ext-diff --numstat "$base" -- "$@") || exit 1
 echo "$top"
 { printf '%s\n' "$tracked"; git ls-files -o --exclude-standard -z -- "$@" | xargs -0 grep -hIc '' --; } | awk '{ n += $1 + $2 } END { print n + 0 }'
@@ -505,6 +533,406 @@ async function unshipped($: $, folder: string): Promise<{ repo: string; lines: n
   } catch {
     return null
   }
+}
+
+// Measures what the main session itself changed since its task began, in each git repo at or above the folders given:
+// prints the store's path, then per repo its files, its lines added and deleted, and 1 when this call changed any.
+// It writes only to the store, a temp folder: a copy of each repo's index, and the changed files as git objects.
+// $1 `before` a call (what changed since the last one is someone else's), `join` (another call of boss's runs, so it may be
+// boss's) or `after` it; $2 whose the call's changes are: `all` boss's, `none`, `named` (only files named in $6), `mixed`
+// (as named, if it names any), or `brought` (as named while a merge or rebase is left open); $3 the store; $4 the session's
+// scratch folder; $5 starts a new task; $7 the session's folder; $8 the home folder.
+// Past 3 seconds it kills its own work, git's children too. A repo that was too slow in two tasks is left alone after that.
+// `base` is the tree without boss's work: what others change goes into it, and boss's lines there so far into `done`.
+const COUNT_OWN = String.raw`
+export LC_ALL=C GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1
+umask 077
+stage=$1 whose=$2 store=$3 scratch=$4 fresh=$5 names=$6 cwd=$7 home=$8
+shift 8
+slow() { awk -v id="$1" '$0 == id { n++ } END { exit n < 2 }' "$store/slow" 2>/dev/null; }
+real() { test -d "$1" && (cd "$1" && pwd -P); }
+# Whether the store may be used: a folder of boss's own name, never through a link, and not inside a repo, where it would
+# be counted or committed. A home folder kept in git is never counted, so there it may be.
+usable() {
+  case "$store" in /*/boss-count-?*) ;; *) return 1 ;; esac
+  test ! -L "$store" && test ! -L "$store/objects" || return 1
+  at=$(dirname "$store") home1=$(real "$home")/ home2=$(real "$HOME")/
+  until test -d "$at/"; do at=$(dirname "$at"); done
+  (cd -P "$at/" && while test "$PWD" != /; do
+    case "$home1" in "$PWD"/*) exit 0 ;; esac
+    case "$home2" in "$PWD"/*) exit 0 ;; esac
+    test ! -e .git || exit 1
+    cd -P .. || exit 1
+  done)
+}
+setup() {
+  mkdir -p "$store" && test -O "$store" || return 1
+  if test -n "$fresh"; then
+    # busy names what the last run was at when it was killed.
+    test ! -f "$store/busy" || cat "$store/busy" >> "$store/slow"
+    # Nothing copied for the last task stays, only the list of repos that were too slow.
+    for one in "$store"/*; do test "$one" = "$store/slow" || rm -rf "$one"; done
+  fi
+  mkdir -p "$store/objects" || return 1
+  echo "$store"
+  test "$stage" != before || date +%s > "$store/began"
+  test -z "$names" || printf '%s\n' "$names" > "$store/names"
+}
+# An LFS filter would store objects in the repo, and a hook or a file watcher could write there too.
+g() { git -c core.fsmonitor=false -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.quotePath=false -c core.looseCompression=0 -c filter.lfs.clean= -c filter.lfs.process= -c filter.lfs.required=false "$@"; }
+trees() { g diff-tree -r --no-renames --ignore-submodules=all "$@"; }
+# Prints added, deleted, the old name and the name: a moved file counts only what changed in it.
+lines() { trees -M --raw --numstat "$1" "$2" -- . ${NO_LOCKS} ':(exclude,glob)**/go.sum' ':(exclude,glob)**/bun.lockb' ':(exclude,glob)**/packages.lock.json' | awk -F'\t' 'BEGIN { n = m = 0 } /^:/ { was[n] = $2; is[n++] = $NF; next } { print $1 "\t" $2 "\t" was[m] "\t" is[m++] }'; }
+only() { awk -F'\t' -v f="$1" 'BEGIN { while ((getline l < f) > 0) k[l] } $NF in k'; }
+# HEAD's moves since the last look: a commit keeps what the tree held, anything else brings others' work.
+moves() {
+  awk -F'\t' -v seen="$(cat seen)" -v none="$none" 'NR > seen { split($1, a, " "); if (a[1] ~ /^0+$/) a[1] = none
+    if (a[1] != a[2]) print ($2 ~ /^commit \(merge\)/ ? "merged" : $2 ~ /^commit/ ? "own" : $2 ~ /^reset/ ? "reset" : "theirs"), a[1], a[2] }' "$log" > moves
+  test -s moves || test "$head" = "$(cat head)" || echo theirs "$(cat head)" "$head" > moves
+}
+put() {
+  GIT_INDEX_FILE=$r/tmp g read-tree "$(cat "$1")" && awk -F'\t' '{ split($1, a, " "); print a[2] " " a[4] "\t" $2 }' raw | GIT_INDEX_FILE=$r/tmp g update-index --index-info && GIT_INDEX_FILE=$r/tmp g write-tree > new && mv new "$1"
+}
+# The files in raw are someone else's change over tree $1: boss's own lines in them until then ($2 lists its files) are kept.
+theirs() {
+  test -s raw || return 0
+  cut -f2 raw > paths
+  lines "$(cat base)" "$1" | only paths | only "$2" > kept
+  cat kept >> done
+  # The old name of a file boss moved goes from the base with it.
+  awk -F'\t' -v no="$none" 'BEGIN { gsub(/./, "0", no) } $3 != $4 { print ":0 000000 " no " " no " D\t" $3 }' kept >> raw
+  put base && put from
+}
+save() {
+  echo "$now" > last; echo "$head" > head; echo "$n" > seen
+  trees --name-only "$head" "$now" > dirty
+}
+count() {
+  test "$stage" != join || test ! -f "$r/base" || return 0
+  cd "$top" 2>/dev/null || return 1
+  gd=$(git rev-parse --absolute-git-dir) && common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || return 1
+  # A throwaway repo: all of it in the scratch folder, no remote, and not where the session works.
+  pad=$(real "$scratch")
+  if test -n "$pad"; then
+    case "$top/" in "$pad"/*) case "$common/" in "$pad"/*) case "$(real "$cwd")/" in "$top"/*) ;; *) test -n "$(git remote)" || return 0 ;; esac ;; esac ;; esac
+  fi
+  none=$(git hash-object -t tree /dev/null) && head=$(git rev-parse -q --verify HEAD || echo "$none") || return 1
+  export GIT_OBJECT_DIRECTORY="$store/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$common/objects"
+  # Never makes the store itself again: the session may have ended and deleted it.
+  { test -d "$r" || mkdir "$r"; } && echo "$top" > "$r/top" || return 1
+  test -f "$r/index" || test ! -f "$gd/index" || { cp "$gd/index" "$r/index.new" && mv "$r/index.new" "$r/index"; }
+  GIT_INDEX_FILE=$r/index g add -A --ignore-errors . 2>/dev/null
+  now=$(GIT_INDEX_FILE=$r/index g write-tree) && log=$gd/logs/HEAD && test -n "$now" || return 1
+  export GIT_DIR="$gd" GIT_WORK_TREE="$top"
+  cd "$r" || return 1
+  test -f "$log" || log=/dev/null
+  n=$(awk 'END { print NR }' "$log")
+  if test ! -f base; then
+    : > mine; : > done; : > away; echo 0 0 0 > count
+    # A clone or worktree this very call made starts at its own first commit; any other repo, as it is now.
+    first=$(test "$stage" != after || awk -F'\t' -v since="$(cat ../began)" 'NR == 1 && $2 !~ /^commit/ { k = split($1, a, " "); if (a[k - 1] >= since) print a[2] }' "$log")
+    if test -z "$first"; then echo "$now" > base; save; return 0; fi
+    g rev-parse "$first^{tree}" > base; cp base last; echo "$first" > head; echo 1 > seen; : > dirty
+  fi
+  if test "$now" = "$(cat last)" && test "$head" = "$(cat head)"; then
+    echo "$n" > seen
+    test "$stage" != after || cat count
+    return 0
+  fi
+  moves
+  cp last from
+  if test "$stage" = before; then
+    while read -r kind old new; do test "$kind" != own || trees --name-only "$old" "$new" >> mine; done < moves
+    trees "$(cat last)" "$now" > raw
+    cat mine dirty > ok
+    theirs "$(cat last)" ok
+    save
+    return 0
+  fi
+  while read -r kind old new; do
+    if test "$kind" = own; then trees --name-only "$old" "$new" >> mine; continue; fi
+    trees "$old" "$new" > raw
+    # A commit that ends a merge brings only what the tree did not hold before this call.
+    if test "$kind" = merged; then
+      trees --name-only "$(cat from)" "$new" > kept
+      awk -F'\t' 'BEGIN { while ((getline l < "kept") > 0) k[l] } $2 in k' raw > new && mv new raw
+    fi
+    # A reset is others' work only where the files moved with it; a soft one leaves boss's in the tree.
+    if test "$kind" = reset; then
+      trees --name-only "$new" "$now" > kept
+      awk -F'\t' 'BEGIN { while ((getline l < "kept") > 0) k[l] } !($2 in k)' raw > new && mv new raw
+      test ! -s raw || { put base && put from; }
+    else theirs "$old" mine; fi
+    test "$kind" != merged || trees --name-only "$old" "$new" >> mine
+  done < moves
+  if test "$whose" = brought; then
+    whose=all
+    for one in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do test ! -e "$gd/$one" || whose=named; done
+  fi
+  if test "$whose" != all; then
+    trees "$(cat from)" "$now" | awk -F'\t' -v whose="$whose" 'BEGIN { while ((getline l < "../names") > 0) k[l]; while ((getline l < "away") > 0) back[l] }
+      { b = $2; sub(/.*\//, "", b); if (whose != "none" && b in k) hits++; else if (whose == "none" || !($2 in back)) other[n++] = $0 }
+      END { if (whose != "mixed" || hits) for (i = 0; i < n; i++) print other[i] }' > raw
+    cat mine dirty > ok
+    theirs "$(cat from)" ok
+  fi
+  # Changes put away, as by a stash: they come back as they were.
+  mv dirty before; save
+  cat mine dirty > ok
+  awk 'BEGIN { while ((getline l < "ok") > 0) k[l] } !($0 in k)' before >> away
+  { lines "$(cat base)" "$now" | only ok; cat done; } | awk -F'\t' '{ n += $1 + $2; if (!($4 in s)) { s[$4]; f++ } } END { printf "%d %d ", f, n }' > count
+  { cat count; lines "$(cat from)" "$now" | only ok | awk 'END { print (NR > 0) }'; } > new
+  echo 0 >> count
+  cat new
+}
+work() {
+  usable || exit 3
+  setup || exit 1
+  slow look && exit 1
+  echo look > "$store/busy"
+  {
+    cat "$store"/*/top 2>/dev/null
+    for at; do until test -d "$at/"; do at=$(dirname "$at"); done; echo "$at"; done | sort -u | while IFS= read -r at; do git -C "$at/" rev-parse --show-toplevel 2>/dev/null; done
+  } | sort -u | while IFS= read -r top; do
+    # Never the home folder's own repo, nor one above it.
+    case "$(real "$home")/" in "$top"/*) continue ;; esac
+    case "$(real "$HOME")/" in "$top"/*) continue ;; esac
+    id=$(printf %s "$top" | cksum | tr ' ' -)
+    r=$store/$id
+    test "$top" != / && ! slow "$id" || continue
+    echo "$id" > "$store/busy"
+    # A repo that is gone, or that git cannot read now, keeps its last count; a ? says it is still there.
+    (count) || test "$stage" != after || { test ! -e "$top/.git" || echo '0 0 ?'; cat "$r/count" 2>/dev/null; }
+  done
+  rm -f "$store/busy"
+}
+work "$@" &
+job=$!
+tree() { ps -A -o pid= -o ppid= | awk -v top="$job" '{ up[$1] = $2 } END { for (i in up) { p = i; for (d = 0; d < 50 && p != top && p in up; d++) p = up[p]; if (p == top) print i } }'; }
+(trap 'kill $nap; exit' TERM; sleep 3 & nap=$!; wait $nap; kill -STOP $job $(tree); kill -STOP $(tree); kill -KILL $job $(tree)) > /dev/null 2>&1 &
+guard=$!
+wait $job 2>/dev/null
+code=$?
+kill $guard 2>/dev/null
+# The words of the command stay no longer than the look at them; 3 says the store is not boss's to touch.
+test $code = 3 || rm -f "$store/names"
+exit $code
+`
+// Deletes the store $1, unless it is a link or not boss's. The delete goes on if the session ends first; a look still
+// running may write while it does, so it is tried twice.
+const DROP_OWN = String.raw`
+case "$1" in /*/boss-count-?*) ;; *) exit 0 ;; esac
+test ! -L "$1" && test -d "$1" && test -O "$1" || exit 0
+nohup sh -c 'rm -rf "$1" || rm -rf "$1"' sh "$1" > /dev/null 2>&1 &
+`
+// The main session's own edits in the person's current task. shortcut: a reload forgets them and starts from zero; move
+// them into `live` if that matters.
+type Own = { key: string; ask: string; files: number; lines: number; changedAt: number; isFresh: boolean; isInline: boolean; isTold: boolean; isTriaged: boolean; isOff: boolean; isParked: boolean; isResent: boolean }
+let ownSeq = 0
+const newOwn = (ask: string): Own => ({ key: `own:${++ownSeq}`, ask, files: 0, lines: 0, changedAt: -1, isFresh: true, isInline: false, isTold: false, isTriaged: false, isOff: false, isParked: false, isResent: false })
+let ownWork = newOwn('')
+let ownStore = ''
+// One measuring at a time, so calls that run at once are counted as one; `flying` holds what those name.
+let counting: Promise<unknown> = Promise.resolve()
+const flying = new Map<object, string>()
+// Calls of agents that may write, running now and started so far.
+let agentWrites = 0
+let agentWriteSeq = 0
+const FREE_FILES = 3
+
+const lastPass = (proof: BossLiveProof | null) => Math.max(passedAt, proof?.verdict === 'PASS' ? (proof.doneAt ?? -1) : -1)
+// Past the inline limit with no inspector PASS since the last edit, and not yet said or sent back.
+function isOwnDue(proof: BossLiveProof | null, sent: Set<string>): boolean {
+  return !ownWork.isInline && (ownWork.files > FREE_FILES || ownWork.lines > FREE_LINES) && lastPass(proof) < ownWork.changedAt && !sent.has(ownWork.key)
+}
+
+// A command that plainly only reads, pushes or asks GitHub: nothing to measure (what gh pulls in is others' work, taken
+// at the next look). Anything else is measured.
+const ONLY_READS = /^(?:cat|head|tail|less|grep|egrep|fgrep|rg|ag|find|ls|tree|wc|pwd|cd|pushd|popd|echo|printf|which|type|file|stat|du|df|diff|cmp|jq|sort|uniq|cut|tr|sed|date|sleep|true|false|test|gh|\[)$/
+const GIT_READS = /^(?:status|log|diff|show|rev-parse|rev-list|blame|ls-files|ls-tree|ls-remote|grep|cat-file|describe|reflog|merge-base|shortlog|for-each-ref|show-ref|branch|remote|fetch|push|tag)$/
+const isRead = ({ words, outs }: Segment): boolean => {
+  if (outs.some(to => !to.startsWith('/dev/'))) return false
+  const [head, ...args] = words.slice(words.findIndex(w => !/^\w+=/.test(w)))
+  if (head === undefined || words.every(w => /^\w+=/.test(w))) return true
+  if (head === 'git') return GIT_READS.test(args.find((a, k) => !a.startsWith('-') && !['-C', '-c'].includes(args[k - 1] ?? '')) ?? '') && !args.some(a => a.startsWith('--output'))
+  const writes = head === 'sed' ? /^-[a-zA-Z]*i|^--in-place/ : head === 'find' ? /^-(?:exec|ok|delete|fprint|fls)/ : head === 'sort' ? /^-[a-zA-Z]*o|^--output/ : null
+  return ONLY_READS.test(head) && (writes === null || !args.some(a => writes.test(a)))
+}
+const readsOnly = (command: string) => !/\$\(|`|[<>]\(/.test(command) && parse(command).every(isRead)
+
+// A test, lint, type check, build, install or code generator: what it leaves (a report, a snapshot, generated files) is no edit of boss's, unless it
+// is told to fix files. Anything not known here is taken for an edit.
+const RUNNER = /^(?:(?:\w+=\S*|env|time|command|exec|nohup|npx|bunx|timeout\s+\S+|(?:npm|pnpm|yarn)\s+(?:exec|dlx)|(?:poetry|uv|pipenv|bundle)\s+(?:run|exec))\s+(?:-\S+\s+)*)+/
+const CHECK = new RegExp(
+  [
+    String.raw`(?:npm|pnpm|yarn|bun)\s+(?:(?:-C|-w|-F|--prefix|--filter|--workspace|--cwd)[=\s]\S+\s+|-\S+\s+)*(?:run\s+|run-script\s+)?(?:t|tests?|build|lint|type-?check|tsc|check|coverage|e2e|verify|validate|install|i|ci|add|generate|codegen|gen)(?:[:.-]\S+)?`,
+    'vitest|jest|mocha|ava|tsc|vue-tsc|eslint|stylelint|pytest|py\\.test|tox|nox|mypy|pyright|flake8|pylint|rspec|phpunit|phpstan|gradlew?|mvnw?|webpack|rollup|tsup|esbuild|ctest|cypress|playwright|xcodebuild',
+    String.raw`(?:go|cargo|deno|swift|dotnet|mix|composer|make|just|rake|next|vite|astro|nuxt|turbo|nx|ng)\s+(?:run\s+)?(?:tests?|build|check|clippy|vet|lint|typecheck|nextest|generate|codegen|gen)`,
+    String.raw`prisma\s+generate|graphql-codegen|ruff\s+check|biome\s+check|prettier\s+(?:--check|-c)|claude\s+plugin\s+(?:test|validate)|node\s+--test|python3?\s+-m\s+(?:pytest|unittest|mypy|build|coverage)`,
+    String.raw`(?:node|tsx|ts-node|bun|python3?|ruby|bash|sh)\s+(?:\S*[/_.-])?(?:tests?|spec)(?:[/_.-]\S*)?`,
+  ].map(one => `(?:${one})`).join('|').replace(/^/, '^(?:').concat(String.raw`)(?=\s|$)`),
+)
+const FIXES = /\s--(?:fix|write|apply)|:(?:fix|write|format)\b/
+const isCheck = ({ words }: Segment) => {
+  const text = `${words.join(' ')} `.replace(RUNNER, '').replace(/^\S*\//, '')
+  return CHECK.test(text) && !FIXES.test(text)
+}
+// What stands beside a check and changes no file itself: git (its commits keep what the tree holds), a log, a shell word.
+const BESIDE = /^(?:git|tail|head|grep|rg|tee|wc|sort|mkdir|for|done|fi|then|do|else|\}|export|set|source|kill|wait)$/
+const LEAVES = /^--?(?:o|out\w*|output[\w.-]*|\S*report\S*|\S*file|\S*xml|log\S*|cov\S*)(?:=(.*))?$/i
+// `then npm test` is npm test.
+const steps = (command: string) => parse(command).map(one => ({ ...one, words: one.words.slice(one.words.findIndex(w => !/^(?:if|then|do|else|elif|while|until|!|\{|\()$/.test(w))) }))
+// Whose changes a command with a check in it makes, and the names it leaves; null when it runs none.
+function checkOf(command: string): { whose: 'named' | 'mixed' | 'all'; leaves: string[] } | null {
+  const all = steps(command)
+  const checks = all.filter(isCheck)
+  if (checks.length === 0) return null
+  const logs = all.filter(one => !checks.includes(one) && /^(?:tail|head|grep|rg|tee|wc|sort)$/.test(one.words[0] ?? ''))
+  const leaves = [
+    ...[...checks, ...logs].flatMap(one => one.outs),
+    ...logs.filter(one => one.words[0] === 'tee').flatMap(one => one.words.slice(1)),
+    ...checks.flatMap(({ words }) => words.flatMap((w, k) => { const m = LEAVES.exec(w); return m === null ? [] : [m[1] ?? words[k + 1] ?? ''] })),
+  ].map(path => path.split('/').pop() ?? '')
+  const edits = all.filter(one => !checks.includes(one) && !BESIDE.test(one.words[0] ?? '') && !isRead(one))
+  // A pattern or a variable names no file, so nothing can be told apart.
+  const isOpen = edits.some(one => [...one.words, ...one.outs].some(w => /[*?$]/.test(w)))
+  return { whose: edits.length === 0 ? 'named' : isOpen ? 'all' : 'mixed', leaves }
+}
+
+// Whether a call that could not be measured may have edited a repo: a file in one, or a command with a step that is no
+// read, no check and no git that keeps the tree.
+async function mayEdit($: $, command: string, target: string | null): Promise<boolean> {
+  if (target === null) return steps(command).some(one => !isCheck(one) && !isRead(one) && (one.words[0] === 'git' ? one.words.some(w => /^(?:apply|mv|rm|restore)$/.test(w)) : one.words[0] === 'tee' || one.outs.some(to => !to.startsWith('/dev/')) || !BESIDE.test(one.words[0] ?? '')))
+  for (let at = clean(`${target}/..`); at !== null && at !== '/'; at = clean(`${at}/..`)) if (await $.fs.exists(`${at}/.git`).catch(() => false)) return true
+  return false
+}
+
+// The folders a command may change: where it runs, each `cd`, and every absolute or ../ path it names, a here-document's too.
+// shortcut: a script that names its folder nowhere in the command is seen only in a repo this task already touched.
+function foldersOf(command: string, cwd: string, home: string | null): string[] {
+  const found = new Set(/^\s*\(/.test(command) ? [cwd] : [])
+  let here = cwd
+  const go = (path: string) => clean(home === null ? path : path.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, home), here)
+  const add = (path: string) => {
+    const full = /^(?:\/|~\/|\$HOME\b|\$\{HOME\}|\.\.\/)/.test(path) ? go(path) : null
+    if (full !== null && full !== '/' && !/^\/(?:dev|usr|bin|sbin|etc|opt|proc|System)\//.test(full)) found.add(full)
+  }
+  for (const { words, outs } of parse(command)) {
+    if (/^\(*(?:cd|pushd|popd)$/.test(words[0] ?? '')) {
+      // A folder that cannot be read here: back to the session's, its value is found where it was set.
+      const to = words[1] ?? ''
+      here = to === '' || /^-|\$(?!HOME|\{HOME)/.test(to) ? cwd : (go(to.replace(/\)+$/, '')) ?? cwd)
+      continue
+    }
+    if (words.some(w => !/^\w+=/.test(w)) || outs.length > 0) found.add(here)
+    for (const word of [...words, ...outs]) add(word.replace(/^[\w-]+=/, ''))
+  }
+  for (const m of command.matchAll(/(["'])((?:~?|\.\.)\/[^"'\n]+)\1|(?:^|[\s=(])((?:~?|\.\.)\/[^\s"'`;|&<>()]+)/g)) add(m[2] ?? m[3] ?? '')
+  return [...found].slice(0, 20)
+}
+
+// Git commands that leave others' work in the tree with no commit: always, or only when they stop half way.
+const LOOSE = /\bgit\b[^\n;|&]*\b(?:stash\s+(?:pop|apply)|(?:merge|cherry-pick|revert)\b[^\n;|&]*\s(?:--squash|--no-commit|-n)\b|(?:checkout|restore)\b[^\n;|&]*\s(?:--\s|--source|-s\s))/
+const BRINGS = /\bgit\b[^\n;|&]*\b(?:merge|pull|rebase|cherry-pick|revert|am)\b/
+async function sessionId($: $): Promise<string> {
+  try {
+    return (await $.session.id()).replace(/[^\w-]/g, '')
+  } catch {
+    return String(await $.clock.now())
+  }
+}
+// The folder of a session's copies.
+async function storeOf($: $, id: string): Promise<string> {
+  const known = await scratchOf($)
+  const base = known === null || known.endsWith('*') ? ((await $.env.get('TMPDIR').catch(() => undefined)) ?? '/tmp') : known
+  return `${base}/boss-count-${id}`
+}
+// Null when git cannot say or takes too long: that task is measured no more, so the wait is never paid twice.
+async function measure($: $, task: Own, stage: 'before' | 'join' | 'after', whose: string, names: string, folders: string[]) {
+  const ran = counting.then(async () => {
+    if (task.isOff || task !== ownWork) return null
+    try {
+      const known = await scratchOf($)
+      const scratch = known === null || known.endsWith('*') ? '' : known
+      // Named before the first run, so one that is killed leaves no second folder behind.
+      if (ownStore === '') ownStore = await storeOf($, await sessionId($))
+      const cwd = await $.session.cwd().catch(() => '')
+      const home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
+      const { exitCode, stdout } = await $.process.run(['sh', '-c', COUNT_OWN, 'sh', stage, whose, ownStore, scratch, task.isFresh ? '1' : '', names, cwd, home, ...folders], { timeoutMs: 6000 })
+      const [store = '', ...repos] = stdout.trim().split('\n')
+      if (exitCode !== 0 || !store.startsWith('/')) throw new Error('not measured')
+      task.isFresh = false
+      const counts = repos.map(line => line.split(' ').map(Number))
+      const sum = (k: number) => counts.reduce((all, one) => all + (one[k] ?? 0), 0)
+      return { files: sum(0), lines: sum(1), isChanged: counts.some(one => (one[2] ?? 0) > 0), isUnread: repos.includes('0 0 ?') }
+    } catch {
+      task.isOff = true
+      return null
+    }
+  })
+  counting = ran
+  return ran
+}
+
+// Measures around one call of the main session that may write; the function it gives back takes the tree after the call
+// and says what the main model should be told beside its result.
+// shortcut: what a background command writes after its call returned counts as someone else's; watch its end if that matters.
+async function watchOwn($: $, e: { tool: unknown; command?: unknown }, target: string | null): Promise<(isDenied: boolean) => Promise<string[]>> {
+  const task = ownWork
+  const command = e.tool === 'Bash' ? String(e.command ?? '') : ''
+  const cwd = await $.session.cwd().catch(() => null)
+  const home = (await $.env.get('HOME').catch(() => undefined)) ?? null
+  const folders = target !== null ? [clean(`${target}/..`) ?? '/'] : cwd === null ? [] : foldersOf(command, cwd, home)
+  const isShared = async () => agentWrites > 0 || Object.values((await read($, live)).jobs).some(job => isBuilder(job.lane) || (job.lane === 'codex' && job.phase === 'building'))
+  const wasShared = await isShared()
+  const seqThen = agentWriteSeq
+  const id = {}
+  const stage = flying.size === 0 ? 'before' : 'join'
+  flying.set(id, target ?? command)
+  await measure($, task, stage, 'all', '', folders)
+  return async isDenied => {
+    // Each word a path could end in, so a file the call names is known by it.
+    const check = checkOf(command)
+    const names = [...new Set([...(target === null ? [] : [target.split('/').pop() ?? '']), ...[...flying.values()].join('\n').split(/[\s/"'`;|&<>()[\]{}=:,*?$\\]+/)])].filter(name => check?.leaves.includes(name) !== true).join('\n').slice(0, 60_000)
+    flying.delete(id)
+    // An Edit or Write with nothing beside it changes the file it names: the rest is the person's, saved while it waited for a yes.
+    const isAlone = target !== null && stage === 'before' && flying.size === 0
+    const isOthers = (CODEX.exec(command)?.[1] === 'task' && /\s--write\b/.test(command)) || outsideRun(command) !== null
+    const whose = isOthers ? 'none' : wasShared || seqThen !== agentWriteSeq || (await isShared()) || isAlone || LOOSE.test(command) ? 'named' : check !== null && check.whose !== 'all' ? check.whose : BRINGS.test(command) ? 'brought' : 'all'
+    const now = await measure($, task, 'after', whose, whose === 'all' || whose === 'none' ? '' : names, folders)
+    if (now !== null) Object.assign(task, { files: now.files, lines: now.lines })
+    // An edit that could not be measured still cancels the PASS that came before it.
+    const isUnseen = (now === null || now.isUnread) && !isDenied && whose !== 'none' && lastPass((await read($, live)).proof) >= task.changedAt && (await mayEdit($, command, target))
+    if (now?.isChanged === true || isUnseen) {
+      task.changedAt = await $.clock.now()
+      // What was said, sent back or refused covered the work until here.
+      task.key = `own:${++ownSeq}`
+      task.isParked = false
+      // Fixed after a FAIL: another inspector's pass may replace it.
+      await update($, live, s => (s.proof?.verdict === 'FAIL' ? { ...s, proof: { ...s.proof, mayReplace: true } } : s))
+    }
+    if (isDenied || task.isInline) return []
+    const told: string[] = []
+    // A project with no git still has its first edit.
+    const isEdit = now?.isChanged === true || (target !== null && cwd !== null && within(target, cwd) && !inScratch(target, null, await scratchOf($)))
+    if (isEdit && !task.isTriaged) {
+      task.isTriaged = true
+      if (!(await hasTriage($, task.ask))) told.push(TRIAGE_DUE)
+    }
+    if (!task.isTold && now !== null && (now.files > FREE_FILES || now.lines > FREE_LINES)) {
+      task.isTold = true
+      told.push(OWN_BIG(now.files, now.lines))
+    }
+    return told
+  }
+}
+// Whether the main session printed a triage line since the task's ask; false when the chat cannot be read.
+async function hasTriage($: $, ask: string): Promise<boolean> {
+  const rows = await $.session.messages({ last: 200 }).catch(() => null)
+  if (!Array.isArray(rows)) return false
+  const words = ask.replace(/^\s*\/boss\S*\s*/, '').trim().slice(0, 100)
+  const from = rows.findLastIndex(row => row.role === 'user' && words !== '' && row.text.includes(words))
+  return rows.slice(Math.max(0, from)).some(row => row.role === 'assistant' && TRIAGED.test(row.text))
 }
 
 // What a push or merge from `repo` (null: not known) would send out unread since its last one: builds (Codex's too)
@@ -1152,6 +1580,8 @@ export const register: Register = on => {
   // What a push was already refused for (a repo's size, builds, readers), and whether a reply still owes the word
   // that it went out unread. shortcut: a reload forgets them, so a push may be refused once more.
   const shipTold = new Set<string>()
+  // What a picker that offers to ship was already refused for.
+  const heldAsks = new Set<string>()
   let owesShipWord = false
   // The live-write reminder goes beside one main-session call a turn.
   let isWriteToldThisTurn = false
@@ -1184,6 +1614,17 @@ export const register: Register = on => {
       if (job.lane === 'codex') $.clock.after(Math.max(0, job.startedAt + 45 * 60_000 - now), () => void endJob($, id, '', { timer: true }))
       else if (id.startsWith('bg:')) $.clock.after(Math.max(0, job.startedAt + 600_000 - now), () => void endJob($, id, '', { timer: true }))
       if (job.codex !== undefined) armPoll($)
+    }
+    return next(e)
+  })
+
+  // The copies go with the session, a /clear included. The store is found by its name after a reload.
+  on('session.end', async ($, e, next) => {
+    if (ownStore !== '' || (await read($, learn)).isBoss) {
+      const store = ownStore === '' ? await storeOf($, e.sessionId.replace(/[^\w-]/g, '')) : ownStore
+      ownStore = ''
+      ownWork = newOwn('')
+      await $.process.run(['sh', '-c', DROP_OWN, 'sh', store]).catch(() => null)
     }
     return next(e)
   })
@@ -1301,6 +1742,8 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       mainTurnSeq = ++seq
+      // No call outlives its turn, an interrupted one included.
+      flying.clear()
       startable = new Map(registered)
       mainTurn = { id: e.turnId, running: true, at: await $.clock.now(), hasCall: false }
       // A turn with words of its own starts the reply checks over; a continuation does not.
@@ -1402,6 +1845,7 @@ export const register: Register = on => {
     if (e.origin.kind === 'plugin') return next(e)
     asked = { text: e.text }
     answers = []
+    const isInline = INLINE.test(withoutCode(e.text))
     isSaveRetry = true
     if (hidden !== null && REVEAL.test(e.text)) {
       const lines = [...hidden.secrets].map(([value, kind]) => `- ${kind}: ${value}`)
@@ -1412,9 +1856,12 @@ export const register: Register = on => {
     if (e.turnId !== undefined) {
       typedOver.set(e.turnId, e.text)
       askSeq = 0
+      if (isInline) ownWork.isInline = true
       await update($, live, s => ({ ...s, isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
       return next(e)
     }
+    // An answer to boss's question, a yes to its offer, or another command (/compact) goes on with the same task.
+    const isReply = (await read($, taskLane)).asking || (askSeq > personSeq && YES.test(e.text)) || GO_ON.test(e.text) || SETUP.test(e.text)
     personSeq = ++seq
     // A new ask while only background commands are left ends that run: they leave the card with it.
     const left = await read($, live)
@@ -1437,6 +1884,13 @@ export const register: Register = on => {
         task: isNewAsk ? null : s.task,
       }
     })
+    // Its own edits are counted from zero. Those past the limit and not yet told stay owed, but the answer to an unrelated
+    // ask is not sent back for them: the next edit or offer to ship is.
+    if (isNewAsk && !isReply) {
+      if (isOwnDue((await read($, live)).proof, sentBack)) Object.assign(ownWork, { ask: e.text, isParked: true, isTriaged: false })
+      else ownWork = newOwn(e.text)
+    }
+    if (isInline) ownWork.isInline = true
     // A new ask names the run: in the person's words when it is a /boss prompt, else by the brief's GOAL.
     const own = words === undefined ? '' : ownWords(words)
     if (isNewAsk) said = own === '' ? null : short(own, 200)
@@ -1495,14 +1949,26 @@ export const register: Register = on => {
     const isLast = !isAsking && Object.values((await read($, live)).jobs).every(job => job.lane === 'command')
     const ship = owesShipWord && isLast ? [SHIPPED_UNREAD] : []
     if (ship.length > 0) owesShipWord = false
-    if (e.stop_hook_active) return ship.length === 0 ? ran : { ...ran, block: SHIPPED_UNREAD }
+    if (e.stop_hook_active) {
+      // Edits made after a send-back go back once more a task, then the turn may end.
+      const isOwed = s.blocked && !ownWork.isResent && isOwnDue((await read($, live)).proof, sentBack)
+      const again = isOwed ? await unproven($, answer, s.asked, sentBack) : null
+      if (again !== null) ownWork.isResent = true
+      const block = [...(again === null ? [] : [again]), ...ship].join('\n')
+      return block === '' ? ran : { ...ran, block }
+    }
     const hasPicker = await $.tool.list().then(tools => tools.some(t => t.name === 'AskUserQuestion'), () => false)
     const sendBack = async (problems: string[]) => {
       const save = await saveDue($, answer, problems.length === 0)
       const block = [...problems, ...(save === null ? [] : [save])].join('\n')
       return block === '' ? ran : { ...ran, block }
     }
-    if (s.blocked) return sendBack(ship)
+    if (s.blocked) {
+      // Boss's own edits since the send-back are new work, so they are owed again.
+      const isOwed = isOwnDue((await read($, live)).proof, sentBack)
+      const again = isOwed ? await unproven($, answer, s.asked, sentBack) : null
+      return sendBack([...(again === null ? [] : [again]), ...ship])
+    }
     const detail = asked !== null && DETAIL.test(asked.text)
     const reply = replyProblem(answer, { ...s, seen: seenCounts, detail }, hasPicker)
     // Runs even when the reply check wins, so a reply that settles the build still settles it; a reply that asks owes no proof yet.
@@ -1554,6 +2020,11 @@ export const register: Register = on => {
     answered($, e.agentId)
     const agentId = e.agentId
     if (agentId !== undefined) inFlight.set(agentId, (inFlight.get(agentId) ?? 0) + 1)
+    const isAgentWrite = agentId !== undefined && (e.tool === 'Bash' || EDITS.includes(String(e.tool))) && LANES[(await agentLane($, agentId)) ?? '']?.isReadOnly !== true
+    if (isAgentWrite) {
+      agentWrites += 1
+      agentWriteSeq += 1
+    }
     try {
       if (e.agentId === undefined && e.tool === 'Skill' && /^(boss:)?boss$/.test(e.skill)) await update($, learn, s => ({ ...s, isBoss: true }))
       // A boss turn's first call starts the 20 s wait for the working line; the timer checks it is still that turn.
@@ -1586,7 +2057,28 @@ export const register: Register = on => {
         const lines = owed.reduce((sum, one) => sum + (one.lines ?? 0), 0)
         if (owed.length > 0) return { deny: lines > 0 ? PUSH_UNREAD(lines) : SHIP_UNREAD(new Set(owed.flatMap(one => one.builds)).size, owed[0]?.left ?? 0) }
       }
-      const ran = await bossCall($, e, next)
+      // A picker that offers to ship what no inspector passed is refused once; any other is never touched.
+      if (e.agentId === undefined && e.tool === 'AskUserQuestion' && (await read($, learn)).isBoss) {
+        const owed = async (text: string) => (await stillDue($, text, sentBack)).filter(id => !heldAsks.has(id))
+        const asks = (Array.isArray(e.questions) ? e.questions : []).map(q => ({ question: String(q.question ?? ''), options: (q.options ?? []).flatMap(o => [String(o.label ?? ''), String(o.description ?? '')]) }))
+        const isOffer = (await owed('')).length > 0 && asks.some(one => offersShip(one.question, one.options))
+        const due = isOffer ? await owed(asks.flatMap(one => [one.question, ...one.options]).join('\n')) : []
+        due.forEach(id => heldAsks.add(id))
+        if (due.length > 0) return { deny: SHIP_ASK }
+      }
+      const isOwn = e.agentId === undefined && !ownWork.isInline && (e.tool === 'Bash' ? !readsOnly(e.command) : target !== null && !isLesson) && (await read($, learn)).isBoss
+      // A count that fails never touches the call.
+      const measured = isOwn ? await watchOwn($, e, target).catch(() => null) : null
+      const after = async (isDenied: boolean) => (measured === null ? [] : measured(isDenied).catch(() => []))
+      let ran: Awaited<ReturnType<typeof bossCall>>
+      try {
+        ran = await bossCall($, e, next)
+      } catch (error) {
+        await after(true)
+        throw error
+      }
+      const told = await after(ran.deny !== undefined)
+      if (told.length > 0 && ran.deny === undefined) ran = { ...ran, context: [...(ran.context ?? []), ...told] }
       const isDone = ran.deny === undefined && ran.isError !== true
       if (isDone && going.length > 0) {
         if (going.some(one => one.isUnread)) owesShipWord = true
@@ -1617,6 +2109,7 @@ export const register: Register = on => {
       return ran
     } finally {
       answered($, e.agentId)
+      if (isAgentWrite) agentWrites -= 1
       if (agentId !== undefined) {
         const left = (inFlight.get(agentId) ?? 1) - 1
         if (left > 0) inFlight.set(agentId, left)

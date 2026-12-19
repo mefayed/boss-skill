@@ -5,6 +5,7 @@ import type { ModelCompleteResult, On } from 'claude-code'
 import { outsideRun } from './boss-text'
 import { cardSvg, type CardModel } from './card'
 import { shipsOf } from './guard'
+import { offersShip } from './learn'
 
 const BAND = {
   plugin: 'boss',
@@ -3212,11 +3213,11 @@ test('L5: after a reload mid-turn (no turn start seen) the line stays away, what
 // --- Codex: the card asks the companion itself whether a job is still going. ---
 
 const STATUS = (status: string) => JSON.stringify({ workspaceRoot: '/s', job: { id: 'x', status } }, null, 2)
-function companion(on: On, answer: (argv: readonly string[]) => unknown) {
+function companion(on: On, answer: (argv: readonly string[], timeoutMs?: number) => unknown) {
   const asked: (readonly string[])[] = []
   on('process.run', (_, e) => {
     asked.push(e.argv)
-    return answer(e.argv) as never
+    return answer(e.argv, e.init?.timeoutMs) as never
   })
   return asked
 }
@@ -4090,6 +4091,8 @@ const OUTPUTS: Record<string, string> = {
   'npm test': '  7 passing\n  1 failing',
   'cargo test': 'test result: ok. 4 passed; 0 failed; 0 ignored',
   pytest: '9 passed in 0.50s',
+  'node --test': 'ℹ tests 23\nℹ pass 21\nℹ fail 2',
+  'npm run test -- --test-reporter=tap': '# tests 20\n# pass 20\n# fail 0',
 }
 const RUNS = (e: { tool: string; command?: string }) => ({ result: { stdout: OUTPUTS[e.command ?? ''] ?? '', stderr: '', interrupted: false } })
 
@@ -4128,6 +4131,11 @@ test('N1: a test count no hook saw this session goes back once; one the main ses
   expect(await finalReply($, 'Lexer: 4 passed. Parser: 7 passing. The inspector saw 9 passed, 0 failed.')).toBeUndefined()
   await begin($, 'm12', 'and?')
   expect(await finalReply($, 'Lexer: 4 passed, and 5 failing tests.')).toBe(UNSEEN)
+  // Node's own runner puts the word before the number.
+  await bash($, 'node --test')
+  await bash($, 'npm run test -- --test-reporter=tap')
+  await begin($, 'm13', 'and?')
+  expect(await finalReply($, 'All 20 tests pass. The other suite: 21 pass, 2 fail, 23 tests in all.')).toBeUndefined()
 })
 
 test('R3: a learned claim and an unproven build both go back, in one message', async ($, on) => {
@@ -5932,5 +5940,553 @@ for (const isHosted of [false, true]) {
     expect(run.ranCommands.map(one => one.command)).toEqual(['boss:handoff'])
     expect(run.compacted).toEqual([])
     expect(run.toasts).toEqual(['Boss: the save failed, so nothing was compacted. Try /boss:handoff, or /compact to shorten the chat without it.'])
+  })
+}
+
+// --- Boss's own edits past the inline limit: a builder for the rest, an inspector before done. ---
+// The kit runs no real process: git's answers are given here, as the measuring script prints them.
+const OWN_BIG = (files: number, lines: number) =>
+  `Boss: your own edits in this task are now ${files} file${files === 1 ? '' : 's'} and ${lines} changed lines, past the inline limit (3 files, 100 lines). Pause editing. If work remains, your next step is a builder: put the current diff in FACTS and say what is left. Then send the inspector (inspect.md) over the whole change before you say it is done. If only a few mechanical lines are left, finish them, then send the inspector.`
+const OWN_BACK = (files: number, lines: number) =>
+  `Boss: your own change (${files} files, ${lines} changed lines) is past the inline limit, has no inspector PASS since its last edit, and this reply does not say so. Send the inspector (inspect.md), or say in plain words: \`Not tried the way you'd use it, because <reason>. What I ran instead: <check> → <result>\`.`
+const SHIP_ASK =
+  'boss-live: this question offers to ship a change no inspector has passed. Send the inspector first (inspect.md), or say `built, not tried` and why in the question. The same question sent again goes through.'
+const TRIAGE_DUE = 'Boss: first edit of this task. If you have not printed its `triage:` line yet, print it now (`triage: dispatch`, `triage: inline` or `triage: errand`).'
+const WORKTREE = '/private/tmp/claude-501/s/wt'
+const HEREDOC = (file = 'a.ts') => `cd ${WORKTREE}; python3 - <<'E'\np='src/${file}'\nopen(p,'w').write(s)\nE`
+function owning(on: On, tool: Parameters<typeof session>[1] = () => ({ result: {} })) {
+  // What git says of the tree once the call ran: files and lines so far, and whether this call changed any.
+  const tree = { files: 0, lines: 0, changed: true, fails: false }
+  const run = boss(on, tool)
+  const rows: { text: string }[] = []
+  on('session.messages', () => ({ value: rows.map(row => ({ role: 'assistant', toolUses: [], ...row })) }) as never)
+  const waits: unknown[] = []
+  const asked = companion(on, (argv, timeoutMs) => {
+    waits.push(timeoutMs)
+    if (tree.fails) throw new Error('git is gone')
+    return { value: { exitCode: 0, stdout: argv[4] === 'after' ? `/tmp/boss-count.1\n${tree.files} ${tree.lines} ${tree.changed ? 1 : 0}\n` : '/tmp/boss-count.1\n', stderr: '' } }
+  })
+  return { ...run, tree, rows, asked, waits }
+}
+async function works($: Engine, run: ReturnType<typeof owning>, files: number, lines: number, command = HEREDOC()) {
+  Object.assign(run.tree, { files, lines, changed: true })
+  const ran = await $.tool.call({ tool: 'Bash', command } as never)
+  return { deny: ran.deny, told: (ran.context ?? []).filter(line => line !== TRIAGE_DUE) }
+}
+async function bossAsk($: Engine, turnId = 'm1', text = '/boss add login') {
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  await typed($, text)
+  await ask($, turnId, text)
+}
+const pick = async ($: Engine, question: string, labels: string[] = ['Yes', 'No']) =>
+  (await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question, header: 'Next', options: labels.map(label => ({ label, description: '' })) }] } as never)).deny
+
+test('OW1: the call that takes the main session past 3 files or 100 lines carries one reminder, never a refusal', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  expect(await works($, run, 3, 100)).toEqual({ deny: undefined, told: [] })
+  expect(await works($, run, 4, 100)).toEqual({ deny: undefined, told: [OWN_BIG(4, 100)] })
+  expect(await works($, run, 5, 200)).toEqual({ deny: undefined, told: [] })
+  // It looked in the worktree the command went to; a command that goes nowhere is looked at in the session's folder.
+  expect(run.asked.every(argv => argv.slice(12).includes(WORKTREE))).toBe(true)
+  await works($, run, 5, 200, 'python3 fix.py')
+  expect(run.asked.at(-1)?.slice(12)).toEqual(['/repo'])
+})
+
+test('OW1: 101 lines in one file are past it too, and an Edit counts as a Bash edit does', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  Object.assign(run.tree, { files: 1, lines: 101 })
+  expect((await edit($, `${WORKTREE}/src/a.ts`)).context).toContain(OWN_BIG(1, 101))
+  expect(run.asked.at(-1)).toContain(`${WORKTREE}/src`)
+})
+
+test('OW2: past the limit, a final reply with no inspector PASS since the last edit goes back once', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  expect(await finalReply($, 'Built and tested.')).toBe(OWN_BACK(4, 270))
+  expect(await finalReply($, 'Built and tested.')).toBeUndefined()
+  await begin($, 'm2', 'and now?')
+  expect(await finalReply($, 'Built and tested.')).toBeUndefined()
+})
+
+test('OW2: the plain words settle it; so does a PASS, until the next edit', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  expect(await finalReply($, "Login added. Not tried the way you'd use it, because there is no browser here.")).toBeUndefined()
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+
+  await bossAsk($, 'm2', '/boss add logout')
+  await works($, run, 4, 270)
+  await run.clock.advance(1000)
+  await inspected($, 'Check logout', PASSED)
+  expect(await finalReply($, 'Logout added.')).toBeUndefined()
+  // A commit changes no file, so the PASS still stands; an edit after it does not.
+  await run.clock.advance(1000)
+  run.tree.changed = false
+  await bash($, 'git commit -am logout')
+  expect(await finalReply($, 'Logout committed.')).toBeUndefined()
+  await works($, run, 4, 271)
+  expect(await finalReply($, 'Logout added.')).toBe(OWN_BACK(4, 271))
+})
+
+test('OW2: after a FAIL, a fix made through Bash lets the next inspector\'s PASS count', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  await run.clock.advance(1000)
+  await inspected($, 'Check login', FAILED)
+  await run.clock.advance(1000)
+  await works($, run, 4, 280)
+  await run.clock.advance(1000)
+  await inspected($, 'Check login again', PASSED)
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+})
+
+test('OW3: a picker that offers to ship own work with no PASS is refused once; the same one again runs', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  const question = 'The login page is built and tested on this Mac. Shall I merge it to develop?'
+  expect(await pick($, 'Which colour should the header use?', ['Blue', 'Red'])).toBeUndefined()
+  expect(await pick($, question)).toBe(SHIP_ASK)
+  expect(await pick($, question)).toBeUndefined()
+  // The picker was answered, so the reply after it is final and still owes the words.
+  expect(await finalReply($, 'Merged to develop.')).toBe(OWN_BACK(4, 270))
+})
+
+test('OW3: a builder\'s finished change is held the same way; a PASS, the plain words or small work hold nothing', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 3, 100)
+  expect(await pick($, 'Shall I push it?')).toBeUndefined()
+  await built($)
+  expect(await pick($, 'What next?', ['Push to main', 'Stop here'])).toBe(SHIP_ASK)
+  expect(await pick($, 'What next?', ['Push to main', 'Stop here'])).toBeUndefined()
+  await run.clock.advance(1000)
+  await built($, 'Add logout')
+  expect(await pick($, 'Built, not tried: no browser here. Deploy it?')).toBeUndefined()
+  await run.clock.advance(1000)
+  await built($, 'Add reset')
+  await run.clock.advance(1000)
+  await inspected($, 'Check reset', PASSED)
+  expect(await pick($, 'Shall I merge it?')).toBeUndefined()
+})
+
+const OFFERS: [string, string[]][] = [
+  ['Shall I merge it to develop?', ['Yes', 'No']],
+  ['Should I commit and push this?', ['Yes', 'No']],
+  ['Want me to deploy to staging now?', ['Yes', 'No']],
+  ['Ready to ship?', ['Yes', 'No']],
+  ['Merge now?', ['Yes', 'Later']],
+  ['What next?', ['Merge to develop (Recommended)', 'Stop']],
+  ['What next?', ['Yes, push it', 'Stop']],
+  ['What next?', ['Commit + push', 'Stop']],
+  ['What next?', ['Release v2.1', 'Stop']],
+  ['What next?', ['Publish', 'Stop']],
+]
+const NO_OFFERS: [string, string[]][] = [
+  ['Which merge strategy should the queue use?', ['Rebase', 'Squash']],
+  ['Should push notifications be on by default?', ['On', 'Off']],
+  ['Where do the release notes go?', ['Release notes page', 'Footer']],
+  ['How should the commit message field look?', ['One line', 'Commit message with a body']],
+  ['What should the Deploy button say?', ['Go live', 'Start']],
+  ['Should I merge the two settings pages into one?', ['Yes', 'No']],
+  ['Should the worker release the lock before the callback?', ['Yes', 'No']],
+]
+test('OW3: only an offer to ship is held, never a question that just uses the word', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  for (const [question, labels] of NO_OFFERS) expect([question, await pick($, question, labels)]).toEqual([question, undefined])
+  let n = 0
+  for (const [question, labels] of OFFERS) {
+    await run.clock.advance(1000)
+    await built($, `Unit ${++n}`)
+    expect([question, labels[0], await pick($, question, labels)]).toEqual([question, labels[0], SHIP_ASK])
+  }
+})
+
+test('OW4: exactly 3 files and 100 lines is silent everywhere', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  expect(await works($, run, 3, 100)).toEqual({ deny: undefined, told: [] })
+  expect(await pick($, 'Shall I merge it?')).toBeUndefined()
+  await begin($, 'm2', '')
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+})
+
+test('OW5: with a builder at work only the files the call names are boss\'s own; a Codex build\'s never are', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  // stage, whose the changes are, the store, its parent, a fresh start, the names.
+  const whose = () => run.asked.filter(argv => argv[4] === 'after').map(argv => argv[5])
+  await works($, run, 1, 1)
+  const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  await works($, run, 1, 1)
+  expect(run.asked.at(-1)?.[9]?.split('\n')).toContain('a.ts')
+  const calls = run.asked.length
+  await edit($, '/repo/src/b.ts', b)
+  await bash($, "sed -i '' s/a/b/ src/b.ts", b)
+  expect(run.asked.length).toBe(calls)
+  await $.turn.complete(done('STATUS: DONE', b))
+  await works($, run, 1, 1)
+  await bash($, `${COMPANION} task --write --cwd /repo "add logout"`)
+  await bash($, 'git stash pop')
+  await bash($, 'git merge feature')
+  expect(whose()).toEqual(['all', 'named', 'all', 'none', 'named', 'brought'])
+})
+
+test('OW7: kept inline by the person, or no boss session: silent, and no git runs', async ($, on) => {
+  const run = owning(on)
+  await typed($, 'add login')
+  await begin($, 'm0', 'add login')
+  expect(await works($, run, 9, 900)).toEqual({ deny: undefined, told: [] })
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+  await bossAsk($, 'm1', '/boss add login, keep it inline')
+  expect(await works($, run, 9, 900)).toEqual({ deny: undefined, told: [] })
+  expect(await pick($, 'Shall I merge it?')).toBeUndefined()
+  await begin($, 'm2', '')
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+  expect(run.asked).toEqual([])
+})
+
+test('OW8: a new ask after small work starts from zero; an answer to boss\'s question does not', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 2, 60)
+  const isFresh = () => run.asked.filter(argv => argv[4] === 'before').at(-1)?.[8]
+  expect(isFresh()).toBe('1')
+  await works($, run, 2, 60)
+  expect(isFresh()).toBe('')
+  expect(await finalReply($, 'Which colour should the button be?')).toBeUndefined()
+  await bossAsk($, 'm2', 'blue')
+  await works($, run, 2, 70)
+  expect(isFresh()).toBe('')
+  // Shortening the chat is no new ask; nor is a short yes to an offer.
+  await typed($, '/compact')
+  await begin($, 'm2', '')
+  await works($, run, 2, 70)
+  expect(isFresh()).toBe('')
+  expect(await finalReply($, 'Done. Want me to tidy the styles too?')).toBeUndefined()
+  await finish($, 'm2', 'Done. Want me to tidy the styles too?')
+  await bossAsk($, 'm2b', 'yes please')
+  await works($, run, 2, 80)
+  expect(isFresh()).toBe('')
+  expect(await finalReply($, 'Done. Anything else?')).toBeUndefined()
+  await bossAsk($, 'm3', 'now fix the footer')
+  await works($, run, 1, 10)
+  expect(isFresh()).toBe('1')
+  // Words that only start like a go-on are a new ask, with or without a question before them.
+  let n = 3
+  for (const [text, fresh] of [['keep going please', ''], ['continue with the rest', ''], ['ok go ahead', ''], ['yes push it to main', ''], ['/model opus', ''],
+    ['continue button is broken', '1'], ['finish the footer page', '1'], ['please add dark mode', '1'], ['ok now fix footer', '1'], ['/some-skill add logout', '1']]) {
+    const before = `m${++n}`
+    await bossAsk($, before, 'and the header')
+    await works($, run, 1, 10)
+    expect(await finalReply($, 'Done. Anything else?')).toBeUndefined()
+    await finish($, before, 'Done. Anything else?')
+    await bossAsk($, `m${++n}`, text)
+    await works($, run, 1, 20)
+    expect([text, isFresh()]).toEqual([text, fresh])
+  }
+  // One long word is read in no time.
+  const from = Date.now()
+  await typed($, `continue ${'a1'.repeat(3000)} and more words here`)
+  expect(Date.now() - from).toBeLessThan(500)
+})
+
+test('OW8: big work not yet told survives a question and its answer', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  expect(await finalReply($, 'Which colour should the button be?')).toBeUndefined()
+  await bossAsk($, 'm2', 'blue')
+  expect(await finalReply($, 'The button is blue.')).toBe(OWN_BACK(4, 270))
+  // Told: the next ask starts over.
+  await bossAsk($, 'm3', 'now fix the footer')
+  expect(await works($, run, 4, 101)).toEqual({ deny: undefined, told: [OWN_BIG(4, 101)] })
+})
+
+test('OW9: git missing, slow or failing: the call still runs and nothing is refused; it is not asked again in that task', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  run.tree.fails = true
+  expect(await works($, run, 9, 900)).toEqual({ deny: undefined, told: [] })
+  expect(run.asked.length).toBe(1)
+  expect(await works($, run, 9, 900)).toEqual({ deny: undefined, told: [] })
+  expect(run.asked.length).toBe(1)
+  expect(await pick($, 'Shall I merge it?')).toBeUndefined()
+  await begin($, 'm2', '')
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+})
+
+test('OW9: a command that only reads runs no extra git', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  for (const command of ['ls -la && cat a.ts | head -5', 'git status --short; git diff HEAD~1 2>/dev/null', 'git -C /repo log --oneline', "grep -rn 'x' src | wc -l", "sed -n '1,20p' a.ts", 'cd src; find . -name "*.ts"', 'git push origin main']) await bash($, command)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' } as never)
+  expect(run.asked.filter(argv => ['before', 'join', 'after'].includes(argv[4] ?? ''))).toEqual([])
+  for (const command of ["sed -i '' s/a/b/ a.ts", 'cat > a.ts <<E\nx\nE', 'find . -name a -delete', 'echo $(python3 fix.py)', 'npm run format']) {
+    const before = run.asked.length
+    await bash($, command)
+    expect([command, run.asked.length - before]).toEqual([command, 2])
+  }
+})
+
+test('OW9: calls that run at once are measured as one: only the first takes the tree as it finds it', async ($, on) => {
+  let open = () => {}
+  const gate = new Promise<void>(resolve => (open = resolve))
+  const run = owning(on, async e => {
+    if (/first/.test(e.command ?? '')) await gate
+    return { result: {} }
+  })
+  await bossAsk($)
+  Object.assign(run.tree, { files: 4, lines: 270 })
+  const first = $.tool.call({ tool: 'Bash', command: 'python3 first.py' })
+  const second = await $.tool.call({ tool: 'Bash', command: 'python3 second.py' })
+  open()
+  const told = [...((await first).context ?? []), ...(second.context ?? [])].filter(line => line === OWN_BIG(4, 270))
+  expect(told.length).toBe(1)
+  expect(run.asked.map(argv => argv[4])).toEqual(['before', 'join', 'after', 'after'])
+})
+
+test('OW10: the first own edit of a task asks for the triage line once, unless it is printed', async ($, on) => {
+  const run = owning(on)
+  const told = async () => {
+    const ran = await $.tool.call({ tool: 'Bash', command: HEREDOC() } as never)
+    return [ran.deny, (ran.context ?? []).filter(line => line === TRIAGE_DUE).length]
+  }
+  Object.assign(run.tree, { files: 1, lines: 5, changed: false })
+  await bossAsk($)
+  expect(await told()).toEqual([undefined, 0])
+  run.tree.changed = true
+  expect(await told()).toEqual([undefined, 1])
+  expect(await told()).toEqual([undefined, 0])
+  await bossAsk($, 'm2', '/boss fix the footer')
+  run.rows.push({ text: 'On it.\n**triage: inline** — no Always-dispatch area; 1 file' })
+  expect(await told()).toEqual([undefined, 0])
+})
+
+// --- The same, at the edges. ---
+test('R1: after a FAIL or NOT CHECKED on boss\'s own work, the inspector\'s plain words settle it; without one they do not', async ($, on) => {
+  const run = owning(on)
+  for (const [verdict, words] of [[FAILED, 'Still failing: the login route → 404.'], [UNCHECKED, "I didn't check the login route because there are no logs."]] as const) {
+    await bossAsk($, 'm1', '/boss add login')
+    await works($, run, 4, 270)
+    expect(await finalReply($, `Login added. ${words}`)).toBe(OWN_BACK(4, 270))
+    await bossAsk($, 'm2', '/boss add logout')
+    await works($, run, 4, 270)
+    await run.clock.advance(1000)
+    await inspected($, 'Check logout', verdict)
+    expect([words, await finalReply($, `Logout added. ${words}`)]).toEqual([words, undefined])
+    expect(await finalReply($, 'Logout added.')).toBeUndefined()
+    await run.clock.advance(1000)
+  }
+})
+
+test('R2: a long list after an ask is read in no time', () => {
+  for (const item of ['a', 'to x', 'item and thing', 'push to x and y']) {
+    const list = Array.from({ length: 60 }, () => item).join(', ')
+    for (const start of ['Should I add ', 'If we keep ', 'Want me to add ', 'Yes, add ']) {
+      const from = Date.now()
+      const isOffer = offersShip(`${start}${list}, push notifications?`, [`${start}${list}`])
+      expect([start, item, isOffer, Date.now() - from < 50]).toEqual([start, item, false, true])
+    }
+  }
+})
+
+const MORE_OFFERS: [string, string[]][] = [
+  ['What next?', ['Go live', 'Stop']],
+  ['What next?', ['Put it on production', 'Stop']],
+  ['What next?', ['Land it on main', 'Stop']],
+  ['Want me to open a PR?', ['Yes', 'No']],
+  ['Want me to put it on production?', ['Yes', 'No']],
+  ['Login is built and tested. How do you want to finish?', ['Merge to develop', 'Keep the branch']],
+  ['Shall I merge the login branch?', ['Yes', 'No']],
+  ['Tests pass on this Mac. All green, ship it?', ['Yes', 'No']],
+]
+const MORE_NO_OFFERS: [string, string[]][] = [
+  ['Where should the site be hosted?', ['Deploy to Vercel', 'Deploy to Fly.io']],
+  ['Should I merge duplicate contacts?', ['Yes', 'No']],
+  ['What should happen to duplicate contacts?', ['Merge duplicates automatically', 'Keep both']],
+  ['Should I publish the draft post or keep it hidden?', ['Publish', 'Keep it hidden']],
+  ['What date should the next version go out?', ['Release on Friday', 'Release on Monday']],
+  ['What should the Deploy button say?', ['Go live', 'Start']],
+  ['Should the tests run on pull request, push to main, or both?', ['Both', 'Push to main']],
+  ['Should I push new rows to a queue or write them directly?', ['Queue', 'Directly']],
+]
+test('R7: an offer to ship in other words is held; a design question that uses such words is let through', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  for (const [question, labels] of MORE_NO_OFFERS) expect([question, await pick($, question, labels)]).toEqual([question, undefined])
+  let n = 0
+  for (const [question, labels] of MORE_OFFERS) {
+    await run.clock.advance(1000)
+    await built($, `Unit ${++n}`)
+    expect([question, labels[0], await pick($, question, labels)]).toEqual([question, labels[0], SHIP_ASK])
+  }
+})
+
+test('R4: a check or build command\'s leftovers are not boss\'s, beside an edit only what the command names is', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  const rows: [string, string][] = [
+    ['npm test', 'named'],
+    ['cd app && CI=1 npx vitest run 2>&1 | tail -20', 'named'],
+    ['npx tsc --noEmit; echo "rc $?"', 'named'],
+    ['pnpm --filter web build > build.log', 'named'],
+    ['npm test && git add -A && git commit -m x', 'named'],
+    ['if npm test; then echo ok; else echo bad; fi', 'named'],
+    ['npm install zod', 'named'],
+    ['npx prisma generate', 'named'],
+    ['npm run codegen', 'named'],
+    ['go generate ./...', 'named'],
+    [`${HEREDOC()}\nnpm test`, 'mixed'],
+    ["sed -i '' s/a/b/ src/*.ts && npm test", 'all'],
+    ['npx eslint --fix src', 'all'],
+    ['npm run format', 'all'],
+    ['python3 build_pages.py', 'all'],
+  ]
+  for (const [command, whose] of rows) {
+    await bash($, command)
+    expect([command, run.asked.at(-1)?.[5]]).toEqual([command, whose])
+  }
+  await bash($, 'npx vitest run src/a.test.ts --outputFile=report.json | tee run.log')
+  const names = run.asked.at(-1)?.[9]?.split('\n')
+  expect([names?.includes('a.test.ts'), names?.includes('report.json'), names?.includes('run.log')]).toEqual([true, false, false])
+})
+
+test('R11: big work left untold does not send back the answer to an unrelated ask; it shows again on an edit or an offer to ship', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  // The turn was interrupted: no final reply.
+  await bossAsk($, 'm2', 'what does the footer file do?')
+  expect(await finalReply($, 'It draws the links at the bottom.')).toBeUndefined()
+  expect(await pick($, 'Shall I merge it?')).toBe(SHIP_ASK)
+  await begin($, 'm3', '')
+  expect(await finalReply($, 'It draws the links at the bottom.')).toBeUndefined()
+  await works($, run, 4, 271)
+  expect(await finalReply($, 'Footer fixed.')).toBe(OWN_BACK(4, 271))
+})
+test('R11: told to go on, boss still owes the words', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  await bossAsk($, 'm2', 'continue')
+  expect(await finalReply($, 'Login added.')).toBe(OWN_BACK(4, 270))
+})
+
+// --- Gaps found after the first build of it. ---
+test('A3: the host waits well past the script\'s own 3 seconds', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 1, 1)
+  expect(run.waits).toEqual([6000, 6000])
+})
+
+test('A4: a Codex build\'s command words are not passed, and the store goes when the session ends', async ($, on) => {
+  const run = owning(on)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  const end = () => $.session.end({ reason: 'other', sessionId: 's-1', resume: { id: 's-1' } } as never)
+  await end()
+  expect(run.asked).toEqual([])
+  await bossAsk($)
+  await bash($, `${COMPANION} task --write --cwd /repo "add logout"`)
+  expect(run.asked.map(argv => [argv[5], argv[9]])).toEqual([['all', ''], ['none', '']])
+  const store = run.asked[0]?.[6]
+  await end()
+  expect([run.asked.length, run.asked.at(-1)?.at(-1)]).toEqual([3, store])
+})
+
+test('A5: past the limit and passed, an editing call that cannot be measured cancels the PASS; a check or a commit does not', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  // Sent back once already: a PASS cancelled after that is owed anew.
+  expect(await finalReply($, 'Login added.')).toBe(OWN_BACK(4, 270))
+  await run.clock.advance(1000)
+  await inspected($, 'Check login', PASSED)
+  await run.clock.advance(1000)
+  run.tree.fails = true
+  for (const command of ['npm test', 'npx vitest run 2>&1 | tail -5', 'git add -A && git commit -m "fix login"', 'if npm test; then git push; fi']) await bash($, command)
+  await begin($, 'm2', '')
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+  await bash($, 'for f in a b; do tee src/$f.ts < x; done')
+  await begin($, 'm3', '')
+  expect(await finalReply($, 'Login added.')).toBe(OWN_BACK(4, 270))
+  await bash($, HEREDOC())
+  await begin($, 'm4', '')
+  expect(await finalReply($, 'Login added.')).toBeUndefined()
+})
+
+test('A6: the words, a send-back or a refused picker cover only the work done so far', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 4, 270)
+  expect(await finalReply($, 'Built, not tried.')).toBeUndefined()
+  expect(await pick($, 'Shall I merge it?')).toBeUndefined()
+  await run.clock.advance(1000)
+  // The size reminder itself stays once a task.
+  expect(await works($, run, 5, 470)).toEqual({ deny: undefined, told: [] })
+  expect(await pick($, 'Shall I merge it?')).toBe(SHIP_ASK)
+  expect(await pick($, 'Shall I merge it?')).toBeUndefined()
+  expect(await finalReply($, 'All done.')).toBe(OWN_BACK(5, 470))
+  await begin($, 'm2', '')
+  expect(await finalReply($, 'All done.')).toBeUndefined()
+  // No further edit, nothing again.
+  run.tree.changed = false
+  await bash($, 'git commit -am x')
+  await begin($, 'm3', '')
+  expect([await pick($, 'Shall I merge it?'), await finalReply($, 'All done.')]).toEqual([undefined, undefined])
+  await works($, run, 5, 480)
+  await begin($, 'm4', '')
+  expect([await pick($, 'Shall I merge it?'), await finalReply($, 'All done.')]).toEqual([SHIP_ASK, OWN_BACK(5, 480)])
+})
+
+test('A6: edits made after a send-back, in the same turn, send the reply back once more, then it ends', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  const again = async (answer: string) => (await $.classic.Stop({ stop_hook_active: true, last_assistant_message: answer })).block
+  await works($, run, 4, 270)
+  expect(await finalReply($, 'Built.')).toBe(OWN_BACK(4, 270))
+  await run.clock.advance(1000)
+  await works($, run, 5, 300)
+  expect(await again('All done.')).toBe(OWN_BACK(5, 300))
+  await works($, run, 5, 310)
+  expect(await again('All done.')).toBeUndefined()
+})
+
+test('OW5: an Edit or Write alone counts only the file it names, whatever that is called', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await edit($, '/repo/src/[id] page.tsx')
+  expect([run.asked.at(-1)?.[5], run.asked.at(-1)?.[9]?.split('\n').includes('[id] page.tsx')]).toEqual(['named', true])
+})
+
+test('A8: a relative path in a here-document is looked at', async ($, on) => {
+  const run = owning(on)
+  await bossAsk($)
+  await works($, run, 1, 1, "python3 - <<'E'\nopen('../other/src/a.ts','w').write(s)\nE")
+  expect(run.asked.at(-1)?.slice(12)).toEqual(['/repo', '/other/src/a.ts'])
+})
+
+const SETTLES = ['Implemented. Not tried.', "I haven't tried it yet", 'This is untested.', 'Login added, but not tried.', 'Login added.\n\n- Not tried yet: no browser here.', 'I have not tested this.', 'The change is untested because there is no browser.', "It hasn't been tried yet.", 'Login is in. Not tested — no database here.', '**Untested.** Login is in.']
+const DOES_NOT = ["I haven't tried Safari.", 'The test prints a `FAIL` token when it ends.', "I haven't tried it in Safari.", 'Safari: not tried.', 'Safari was not tried.', 'This is untested in Safari.', 'It was tried and tested.', 'Nothing was left untested.', 'This is not untested.', 'Not tested: Safari and the phone layout.', 'Login fixed. Logout not tested.', 'The `untested` label is gone.']
+for (const who of ['boss', 'a builder'] as const) {
+  test(`A9: plain words settle ${who}'s change; words about one browser or a token do not`, async ($, on) => {
+    const run = owning(on)
+    let n = 0
+    for (const [words, isSettled] of [...SETTLES.map(one => [one, true] as const), ...DOES_NOT.map(one => [one, false] as const)]) {
+      await bossAsk($, `m${++n}`, `/boss unit ${n}`)
+      await run.clock.advance(1000)
+      if (who === 'boss') await works($, run, 4, 270)
+      else await built($, `Unit ${n}`)
+      expect([words, (await finalReply($, words)) === undefined]).toEqual([words, isSettled])
+    }
   })
 }
