@@ -54,10 +54,51 @@ export const SHIPPED_UNREAD =
   'Boss: work no reader read in full went out and this reply does not say so. Say `not read before the push`.'
 
 // A long chat compacts by itself: what the summary must keep, and what the person sees.
-export const TIDY_KEEP = (agents: string[]) =>
-  `Keep word for word: the boss run file's full path, the person's messages for the open task, and the contract with its FIRST HUMAN TEST. Keep too: each running agent's id with what it does${agents.length === 0 ? '' : ` (${agents.join('; ')})`}, decisions and their reasons, approaches that failed, open questions, and the next step.`
+export const TIDY_KEEP = (agents: string[], path: string | null) =>
+  `Keep word for word: the boss run file's full path${path === null ? '' : ` (${path})`}, the person's messages for the open task, and the contract with its FIRST HUMAN TEST. Keep too: each running agent's id with what it does${agents.length === 0 ? '' : ` (${agents.join('; ')})`}, decisions and their reasons, approaches that failed, open questions, and the next step.`
 export const TIDY_TOAST = 'Boss is tidying up this long chat to save tokens. Nothing to do.'
 export const TIDY_FAILED = 'Boss could not shorten this long chat. It goes on as it is.'
+
+// Before boss compacts: the reply goes back once so its notes are saved first. `isAlone`: no other problem goes back with it.
+export const SAVE_NOTES = (path: string, code: string, agents: string[], how: { isNew: boolean; isAlone: boolean }) =>
+  [
+    `Boss: save your notes now, before this long chat is shortened.${how.isAlone ? '' : ' Settle the points above first.'} Append this block to the end of \`${path}\`${how.isNew ? ' (create it)' : ''}, the heading exactly as it stands and each part filled in:`,
+    `## NOW ${code}`,
+    'NEXT: <the next step, and what is still open>',
+    `RUNNING: ${agents.length === 0 ? 'none' : agents.join('; ')}`,
+    "ASK: <the person's open request and every later correction, word for word, newest first, each line after `> `, secrets as ***>",
+    `Change nothing else in the file and do no other work${how.isAlone ? '' : ' beyond the points above; an agent you start for them goes in RUNNING too'}. Then send your last reply again, word for word${how.isAlone ? '' : ', corrected as the points above ask'}, with nothing about the notes: it is the only message the person still sees once the chat is shortened.`,
+  ].join('\n')
+export const SAVE_FAILED = 'Boss could not save its notes, so it did not shorten this long chat. It goes on as it is.'
+export const HANDOFF_FAILED = 'Boss: the save failed, so nothing was compacted. Try /boss:handoff, or /compact to shorten the chat without it.'
+
+// The last `## NOW <code>` block of a run file: what boss saved, and the code of the turn it saved it in.
+export function readNow(text: string): { code: string; block: string } | null {
+  const lines = text.split(/\r?\n/)
+  const at = lines.findLastIndex(line => /^##\s+NOW\b/.test(line))
+  if (at < 0) return null
+  const end = lines.findIndex((line, k) => k > at && /^##\s/.test(line))
+  return { code: (lines[at] ?? '').replace(/^##\s+NOW\b/, '').trim(), block: lines.slice(at + 1, end < 0 ? undefined : end).join('\n').trim() }
+}
+
+// Good notes: saved in this very turn, with a next step, the ask, and what runs: every running agent's id, or some word (`none`, or one that just ended).
+export function isNoted(text: string, code: string, ids: string[]): boolean {
+  const now = readNow(text)
+  if (now === null || now.code !== code) return false
+  const part = (label: string) => new RegExp(`^[ \\t*-]*${label}[ \\t*]*:([\\s\\S]*?)(?=^[ \\t*-]*(?:NEXT|RUNNING|ASK)[ \\t*]*:|(?![\\s\\S]))`, 'm').exec(now.block)?.[1] ?? ''
+  return ['NEXT', 'RUNNING', 'ASK'].every(label => /[\p{L}\p{N}]/u.test(part(label))) && ids.every(id => part('RUNNING').includes(id))
+}
+
+// Given back beside AFTER_COMPACT: what the hooks know, so nothing rests on the summary alone. `block` null: saved before the last turn.
+export const HAND_BACK = (path: string | null, block: string | null, running: string[], said: string | null, since: string) =>
+  [
+    'Boss: from the hooks, after the compaction.',
+    ...(path === null ? [] : [`Your run file: ${path}`]),
+    `Running now: ${running.length === 0 ? 'none' : running.join('; ')}`,
+    ...(said === null ? [] : [`The person's last message, word for word${said.length > 1000 ? ' (its start; it was longer)' : ''}:\n${said.slice(0, 1000)}`]),
+    ...(since === '' ? [] : [`Answered since, oldest first: ${since.slice(-1000)}`]),
+    ...(path === null ? [] : [block === null ? 'The notes in the run file are older than the last work: trust the summary for anything newer.' : `Your notes from the end of the last turn${block.length > 4000 ? ' (their start; the rest is in the run file)' : ''}:\n${block.slice(0, 4000)}`]),
+  ].join('\n')
 
 // The global CLAUDE.md and this project's auto-memory folder.
 export type Places = { claudeMd: string; memory: string }

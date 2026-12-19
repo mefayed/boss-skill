@@ -5,7 +5,7 @@ import type { BossLaneState, BossLiveJob, BossLiveLane, BossLiveProof, BossLiveR
 import { LIGHT_TOOLS, namesMore, outsideRun, readContract, readInspection, readQuestions, readStatus, readTools, sendsOut, short } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
 import { bashRule, clean, inRoots, inScratch, scratchRoot, shipsOf, within, type Roots } from './guard'
-import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, OPEN_NUDGE, PUSH_UNREAD, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, SHIP_UNREAD, SHIPPED_UNREAD, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, withLessons, withoutCode } from './learn'
+import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, HAND_BACK, HANDOFF_FAILED, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, isNoted, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, OPEN_NUDGE, PUSH_UNREAD, REWRITE, overBudget, places, readNow, recall, repoLines, replyProblem, resultText, SAVE_FAILED, SAVE_NOTES, SHIP_UNREAD, SHIPPED_UNREAD, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -188,6 +188,8 @@ const typedOver = new Map<string, string>()
 // The person's last message and the judge's word on it, asked at most once a turn: a
 // report's secret shows only when their own words ask for it. Secrets live in memory only.
 let asked: { text: string; shows?: Promise<boolean> } | null = null
+// What they picked or pressed since that message, oldest first: no message of theirs carries it.
+let answers: string[] = []
 // What was hidden since, by value, until "show it" or two more messages of the person's.
 let hidden: { secrets: Map<string, string>; turns: number } | null = null
 const JUDGE = 'Read the message a person typed. Answer SHOW only if it clearly asks to see the value of a secret of the kind named, else HIDE. One word.'
@@ -301,6 +303,11 @@ const TIDY_AT = 300_000
 let isTidied = false
 // Tries that failed in a row: after three boss leaves the chat as it is, as Claude Code's own compaction does.
 let tidyFails = 0
+// The turn whose reply went back to save the notes; the turns in a row that ended without them all the same, until good
+// notes or a read below the size; and whether a message of the person's allows one more ask past three, until it is sent.
+let saveAskedIn: string | null = null
+let saveMisses = 0
+let isSaveRetry = false
 // The stage the card last drew and when it began, to time what arrives with it.
 let stage: { mood: string; at: number } | null = null
 let cheaperForRun: number | null = null
@@ -409,6 +416,8 @@ function asksPerson(answer: string): boolean {
   const last = prose.trim().split(/(?<=[.!?])\s+/).at(-1) ?? ''
   return /^\s*\d+[.)]\s.*\?/m.test(prose) || QUESTION.test(prose) || (last.endsWith('?') && !OFFER.test(last))
 }
+// A question anywhere in the last paragraph counts too: "Which colour? I'd pick blue."
+const asksAnything = (answer: string) => asksPerson(answer) || /\?(?=[\s"')*_]|$)/.test(withoutCode(answer).trim().split(/\n\s*\n/).pop() ?? '')
 
 // A final reply, once per task and never while the person is asked, when their message named a lane and too few
 // agents went out on it, or the reply's own triage line promises an agent and none went out.
@@ -774,15 +783,55 @@ async function compactOr($: $, toast: string, instructions?: string) {
   if (!(await compactChat($, instructions).catch(() => false))) $.ui.toast(toast)
 }
 // Whether the main chat may compact now: its turn over, a boss run on the card, and nothing asked, typed or pending.
-async function mayTidy($: $, turnId: string): Promise<boolean> {
-  const isQuiet = mainTurn?.id === turnId && !mainTurn.running && !typedOver.has(turnId) && personSeq <= mainTurnSeq && askSeq <= personSeq
+// `isRunning`: asked as the turn's reply is checked, just before it is over.
+async function mayTidy($: $, turnId: string, isRunning = false): Promise<boolean> {
+  const isQuiet = mainTurn?.id === turnId && mainTurn.running === isRunning && !typedOver.has(turnId) && personSeq <= mainTurnSeq && askSeq <= personSeq
   return isQuiet && compactAfterHandoff === 0 && asking.size === 0 && !(await read($, live)).isWaiting && (await isRunOnCard($))
 }
-// Compacts a long main chat between turns. A refusal or skip is quiet, and the next turn end tries again.
+const named = ([id, job]: [string, BossLiveJob]) => `${id}: ${ROLE[job.lane] ?? job.lane}, ${job.description}`
+// The Claude agents at work: Codex, outside models and background commands are no lane of boss's own.
+const agentsOf = (jobs: Record<string, BossLiveJob>) => Object.entries(jobs).filter(([, job]) => job.lane in LANES)
+// The newest run file in the session's scratch folder, or the one to create (`isNew`). Null when no one folder is known.
+async function runFile($: $): Promise<{ path: string; text: string; isNew: boolean } | null> {
+  const scratch = await scratchOf($)
+  // A bare claude-N temp folder is shared by every chat: its newest run file may be another's.
+  if (scratch === null || scratch.endsWith('*') || /\/claude-\d+$/.test(scratch)) return null
+  const files = (await $.fs.list(scratch).catch(() => [])).filter(f => f.kind === 'file' && /^boss-run-.*\.md$/.test(f.name)).sort((a, b) => b.mtimeMs - a.mtimeMs)
+  const path = `${scratch}/${files[0]?.name ?? 'boss-run-notes.md'}`
+  // One that cannot be read holds no good notes.
+  return { path, text: files.length === 0 ? '' : String(await $.fs.read(path).catch(() => '')), isNew: files.length === 0 }
+}
+// The ask to save the notes before the chat compacts; null when it would not compact after this turn, or they are saved.
+async function saveDue($: $, answer: string, isAlone: boolean): Promise<string | null> {
+  const id = mainTurn?.id
+  if (id === undefined || isTidied || saveAskedIn === id || (saveMisses >= 3 && !isSaveRetry) || asksAnything(answer) || !(await mayTidy($, id, true))) return null
+  const tokens = (await $.session.usage().catch(() => null))?.context.tokens
+  if (tokens === undefined || tokens < TIDY_AT) return null
+  if ((await $.session.usage({ breakdown: 'summary' }).catch(() => null))?.context.breakdown?.isAutoCompactEnabled !== true) return null
+  const file = await runFile($)
+  const { jobs } = await read($, live)
+  if (file === null || isNoted(file.text, id, agentsOf(jobs).map(([agent]) => agent))) return null
+  saveAskedIn = id
+  isSaveRetry = false
+  return SAVE_NOTES(file.path, id, Object.entries(jobs).map(named), { isNew: file.isNew, isAlone })
+}
+// What the hooks know after a compaction; null when that is nothing.
+async function handBack($: $): Promise<string | null> {
+  const file = await runFile($)
+  const now = file === null ? null : readNow(file.text)
+  const running = Object.entries((await read($, live)).jobs).map(named)
+  const path = file === null || file.isNew ? null : file.path
+  // A typed /compact is no message for boss.
+  const said = asked === null || /^\s*\/compact\b/.test(asked.text) ? null : asked.text
+  if (path === null && running.length === 0 && said === null && answers.length === 0) return null
+  return HAND_BACK(path, now !== null && now.code === mainTurn?.id ? now.block : null, running, said, answers.join('; '))
+}
+// Compacts a long main chat between turns, never on notes not saved in its last turn. A refusal or skip is quiet, and the next turn end tries again.
 async function tidy($: $, turnId: string) {
   const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
-  if (breakdown?.isAutoCompactEnabled !== true || isTidied || !(await mayTidy($, turnId))) return
-  const agents = Object.entries((await read($, live)).jobs).map(([id, job]) => `${id}: ${ROLE[job.lane] ?? job.lane}, ${job.description}`)
+  const file = await runFile($)
+  const { jobs } = await read($, live)
+  if (breakdown?.isAutoCompactEnabled !== true || isTidied || file === null || !isNoted(file.text, turnId, agentsOf(jobs).map(([id]) => id)) || !(await mayTidy($, turnId))) return
   isTidied = true
   let isTold = false
   const tell = () => {
@@ -791,7 +840,7 @@ async function tidy($: $, turnId: string) {
   }
   // A refusal comes at once: the toast waits half a second for it.
   const soon = $.clock.after(500, tell)
-  const hasRun = await compactChat($, TIDY_KEEP(agents)).catch(() => false)
+  const hasRun = await compactChat($, TIDY_KEEP(Object.entries(jobs).map(named), file.path)).catch(() => false)
   soon.cancel()
   tidyFails = hasRun ? 0 : tidyFails + 1
   if (hasRun) tell()
@@ -873,7 +922,11 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     // The person is asked until the picker returns, answered or refused.
     await update($, taskLane, n => ({ ...n, asking: true }))
     try {
-      return await next(e)
+      const ran = await next(e)
+      const given = ran.result as { answers?: unknown; response?: unknown } | undefined
+      for (const [question, answer] of Object.entries(given?.answers ?? {})) answers.push(`${question} ${String(answer)}`)
+      if (typeof given?.response === 'string' && given.response !== '') answers.push(given.response)
+      return ran
     } finally {
       await update($, live, s => ({ ...s, isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
       await update($, taskLane, n => ({ ...n, asking: false }))
@@ -917,6 +970,10 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
           : null
     if (what !== null) doing.set(e.agentId, { what, at: await $.clock.now() })
   }
+
+  // boss saving its notes names the jobs that run: that reads no output and ends none.
+  // shortcut: a command that also harvests a job leaves it on the card until its own end or cap; split them if that shows.
+  if (e.tool === 'Bash' && /## NOW\b/.test(e.command)) return next(e)
 
   // A background model run or command ends when boss reads its output or stops it (or after boss's 10-minute cap).
   const looked =
@@ -1310,17 +1367,22 @@ export const register: Register = on => {
       if (isNew && !typedOver.has(e.turnId)) $.ui.toast('Boss needs your answer')
     }
     if (e.agentId === undefined && (await read($, learn)).isBoss) {
-      // A question anywhere in the last paragraph counts: "Which colour? I'd pick blue."
-      const isAsk = asksPerson(e.answer) || /\?(?=[\s"')*_]|$)/.test(withoutCode(e.answer).trim().split(/\n\s*\n/).pop() ?? '')
+      const isAsk = asksAnything(e.answer)
       // Answered already when the person wrote over this turn.
       if (isAsk && !typedOver.has(e.turnId) && personSeq <= mainTurnSeq) askSeq = ++seq
       const tokens = (await $.session.usage().catch(() => null))?.context.tokens
       if (tokens !== undefined && tokens < TIDY_AT) {
         isTidied = false
         tidyFails = 0
-      } else if (tokens !== undefined && !isTidied && !isCheckpointDue && e.reason === 'answer' && (await mayTidy($, e.turnId))) {
+        saveMisses = 0
+      } else {
+        const file = await runFile($)
+        const isSaved = file !== null && isNoted(file.text, e.turnId, agentsOf((await read($, live)).jobs).map(([id]) => id))
+        // A miss counts only in a turn that was asked to save and ran to its end.
+        if (isSaved) saveMisses = 0
+        else if (saveAskedIn === e.turnId && e.reason === 'answer' && ++saveMisses === 3) $.ui.toast(SAVE_FAILED)
         // Compaction waits for the turn to end.
-        $.clock.after(1500, () => void tidy($, e.turnId).catch(() => undefined))
+        if (isSaved && tokens !== undefined && !isTidied && !isCheckpointDue && e.reason === 'answer' && (await mayTidy($, e.turnId))) $.clock.after(1500, () => void tidy($, e.turnId).catch(() => undefined))
       }
     }
 
@@ -1337,6 +1399,8 @@ export const register: Register = on => {
     // A plugin's prompt (this card's Go, Go cheaper) did its own bookkeeping.
     if (e.origin.kind === 'plugin') return next(e)
     asked = { text: e.text }
+    answers = []
+    isSaveRetry = true
     if (hidden !== null && REVEAL.test(e.text)) {
       const lines = [...hidden.secrets].map(([value, kind]) => `- ${kind}: ${value}`)
       hidden = null
@@ -1412,6 +1476,7 @@ export const register: Register = on => {
     return back.length === 0 ? ran : { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...back] }
   })
   // A reply that asks in prose, says it learned with nothing written, or hides an unproven build goes back once per turn.
+  // So does one before a compaction with the notes not saved, whatever went back before it in the same task.
   on('classic.Stop', async ($, e, next) => {
     const ran = await next(e)
     const s = await read($, learn)
@@ -1427,8 +1492,14 @@ export const register: Register = on => {
     const isLast = !isAsking && Object.values((await read($, live)).jobs).every(job => job.lane === 'command')
     const ship = owesShipWord && isLast ? [SHIPPED_UNREAD] : []
     if (ship.length > 0) owesShipWord = false
-    if (e.stop_hook_active || s.blocked) return ship.length === 0 ? ran : { ...ran, block: SHIPPED_UNREAD }
+    if (e.stop_hook_active) return ship.length === 0 ? ran : { ...ran, block: SHIPPED_UNREAD }
     const hasPicker = await $.tool.list().then(tools => tools.some(t => t.name === 'AskUserQuestion'), () => false)
+    const sendBack = async (problems: string[]) => {
+      const save = await saveDue($, answer, problems.length === 0)
+      const block = [...problems, ...(save === null ? [] : [save])].join('\n')
+      return block === '' ? ran : { ...ran, block }
+    }
+    if (s.blocked) return sendBack(ship)
     const detail = asked !== null && DETAIL.test(asked.text)
     const reply = replyProblem(answer, { ...s, seen: seenCounts, detail }, hasPicker)
     // Runs even when the reply check wins, so a reply that settles the build still settles it; a reply that asks owes no proof yet.
@@ -1437,12 +1508,11 @@ export const register: Register = on => {
     const n = await read($, taskLane)
     const lane = laneProblem(answer, n, n.asking || reply.includes(ASK_PICKER) || reply.includes(ASK_NUMBERED))
     // Every problem goes back in one message.
-    const problem = [...reply, ...(owed === null ? [] : [owed]), ...(lane === null ? [] : [lane]), ...ship].join('\n')
-    if (problem === '') return ran
-    await update($, learn, now => ({ ...now, blocked: true }))
+    const problems = [...reply, ...(owed === null ? [] : [owed]), ...(lane === null ? [] : [lane]), ...ship]
+    if (problems.length > 0) await update($, learn, now => ({ ...now, blocked: true }))
     // A lane or triage line goes back once for its task, so a later notice's reply is not sent back for it again.
     if (lane !== null) await update($, taskLane, now => ({ ...now, reminded: true }))
-    return { ...ran, block: problem }
+    return sendBack(problems)
   })
 
   // Observed only, the answer stays the person's: a boss agent's permission prompt is your turn.
@@ -1458,7 +1528,8 @@ export const register: Register = on => {
   on('classic.SessionStart', async ($, e, next) => {
     const ran = await next(e)
     const isReread = e.source === 'compact' && (await read($, learn)).isBoss
-    const started = isReread ? { ...ran, additionalContext: [...(ran.additionalContext ?? []), AFTER_COMPACT] } : ran
+    const back = isReread ? await handBack($).catch(() => null) : null
+    const started = isReread ? { ...ran, additionalContext: [...(ran.additionalContext ?? []), AFTER_COMPACT, ...(back === null ? [] : [back])] } : ran
     if (proved === null || proved.size === 0) return started
     return { ...started, watchPaths: [...new Set([...(started.watchPaths ?? []), ...proved.keys()])] }
   })
@@ -1759,17 +1830,19 @@ export const register: Register = on => {
     const saveAndCompact = () => {
       compactAfterHandoff = 3
       $.command.run({ command: 'boss:handoff' }).catch(() => {
-        // No boss handoff command here: compact straight away.
+        // Nothing was saved, so nothing is compacted.
         compactAfterHandoff = 0
-        void compactOr($, 'Boss: run /compact to free context')
+        $.ui.toast(HANDOFF_FAILED)
       })
     }
     const goCheaper = async () => {
       cheaperForRun = runKey
+      answers.push('careful with tokens')
       $.prompt.submit({ text: 'careful with tokens', asUser: true }).catch(() => undefined)
     }
     const go = async () => {
       personSeq = ++seq
+      answers.push('go')
       await update($, live, now => ({ ...now, isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
       $.prompt.submit({ text: 'go', asUser: true }).catch(() => undefined)
     }

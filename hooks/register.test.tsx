@@ -2134,9 +2134,9 @@ test('C3: the reply check stays out of a session that never ran boss', async ($,
 
 // A boss session with a home folder, so memory files are known.
 const MEM = '/home/me/.claude/projects/-repo/memory'
-function boss(on: On, tool?: Parameters<typeof session>[1], spawns?: Parameters<typeof session>[2]) {
+function boss(on: On, tool?: Parameters<typeof session>[1], spawns?: Parameters<typeof session>[2], env = {}) {
   const run = session(on, tool, spawns)
-  mock.env(on, { HOME: '/home/me' })
+  mock.env(on, { HOME: '/home/me', ...env })
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.root', () => ({ value: '/repo' }))
   on('fs.exists', () => ({ value: false }))
@@ -5187,14 +5187,28 @@ test('LB8: after a reload a running light builder, known only from the agent lis
 // A long chat compacts by itself between turns.
 const TIDY_TOAST = 'Boss is tidying up this long chat to save tokens. Nothing to do.'
 // `isHosted`: a chat (VS Code, the SDK) whose engine lets no plugin compact, so nothing answers the call.
-function long(on: On, isHosted = false) {
-  const run = boss(on)
-  const state = { tokens: 300_000 as number | undefined, percent: 30, isAuto: true, answer: 'ran' as 'ran' | 'skip' | 'reject', said: undefined as string | undefined }
+function long(on: On, isHosted = false, tool?: Parameters<typeof session>[1], env = {}) {
+  const run = boss(on, tool, undefined, env)
+  // `isSaving`: boss's notes are saved as each turn ends; `running`: what they say runs.
+  const state = { tokens: 300_000 as number | undefined, percent: 30, isAuto: true, answer: 'ran' as 'ran' | 'skip' | 'reject', said: undefined as string | undefined, isSaving: true, running: 'Add login-id: Builder, Add login', canList: true, canRead: true, hasScratch: true, hasHandoff: true, folder: SCRATCH }
+  // The session's scratch folder: each file's text, and when it was saved.
+  const files = new Map<string, { text: string; at: number }>()
+  let saves = 0
+  const append = (text: string, name = 'boss-run-login.md') => void files.set(name, { text: `${files.get(name)?.text ?? ''}${text}\n`, at: ++saves })
+  const save = (code: string, { next = 'send the inspector', running = state.running, ask = '> add login' } = {}, name?: string) =>
+    append(`## NOW ${code}\nNEXT: ${next}\nRUNNING: ${running}\nASK: ${ask}`, name)
+  on('session.info', () => ({ value: state.hasScratch ? { transcriptPath: '', scratchpadDir: SCRATCH } : { transcriptPath: '' } }))
+  on('fs.list', (_, e) => (e.path === state.folder && state.canList ? { value: [...files].map(([name, file]) => ({ name, kind: 'file' as const, size: file.text.length, mtimeMs: file.at, isLink: false })) } : { deny: `ENOENT: ${e.path}` }))
+  on('fs.read', (_, e) => {
+    const file = e.path.startsWith(`${SCRATCH}/`) && state.canRead ? files.get(e.path.slice(SCRATCH.length + 1)) : undefined
+    return file === undefined ? { deny: `ENOENT: ${e.path}` } : { value: file.text }
+  })
   const compacted: string[] = []
   const asked: unknown[] = []
   const ranCommands: { command: string; args?: string }[] = []
   on('command.run', (_, e) => {
     ranCommands.push({ command: e.command, args: e.args })
+    if (e.command === 'boss:handoff' && !state.hasHandoff) throw new Error('no such command')
     return state.said === undefined ? {} : { text: state.said }
   })
   on('session.usage', (_, e) => {
@@ -5210,17 +5224,19 @@ function long(on: On, isHosted = false) {
   const tidies = () => run.toasts.filter(text => text === TIDY_TOAST).length
   // A main turn that ends with this reply, and the moment after it.
   const ends = async ($: Engine, turnId: string, answer = 'The builder is still going.', more: object = {}) => {
+    if (state.isSaving) save(turnId)
     await $.turn.complete({ ...done(answer), turnId, ...more } as never)
     await run.clock.advance(5000)
   }
-  return { ...run, state, compacted, asked, tidies, ends, ranCommands }
+  return { ...run, state, compacted, asked, tidies, ends, ranCommands, files, append, save }
 }
 
 test('TC1: at 300K after a boss turn, a builder still going, the chat compacts once with what boss needs, one toast, and the rules come back', async ($, on) => {
-  const { compacted, tidies, ends, asked, toasts, clock } = long(on)
+  const { compacted, tidies, ends, asked, toasts, clock, save } = long(on)
   on('classic.SessionStart', () => ({}))
   await begin($, 'm1')
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  save('m1')
   await $.turn.complete({ ...done('The builder is still going.'), turnId: 'm1' })
   expect(compacted).toEqual([])
   await clock.advance(5000)
@@ -5229,7 +5245,7 @@ test('TC1: at 300K after a boss turn, a builder still going, the chat compacts o
   expect(tidies()).toBe(1)
   expect(toasts).toEqual([TIDY_TOAST])
   expect(asked).toEqual(['summary'])
-  expect((await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext).toEqual([AFTER_COMPACT])
+  expect((await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext).toEqual([AFTER_COMPACT, expect.stringContaining(`${b}: Builder, Add login`)])
   // The builder goes on through it.
   expect((await card($))?.alt).toContain('1 builder working')
   await ends($, 'm1')
@@ -5237,7 +5253,8 @@ test('TC1: at 300K after a boss turn, a builder still going, the chat compacts o
 })
 
 test('TC1: the turn that reports a finished run compacts too', async ($, on) => {
-  const { compacted, ends } = long(on)
+  const { compacted, ends, state } = long(on)
+  state.running = 'none'
   await begin($, 'm1')
   await built($)
   await inspected($, 'Check login', PASSED)
@@ -5283,6 +5300,7 @@ const NEVER: [string, ($: Engine, run: Long) => Promise<unknown>][] = [
   ['the button is pressed right after the turn', async ($, run) => {
     run.state.percent = 94
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    run.save('m1')
     await $.turn.complete({ ...done('Still going.'), turnId: 'm1' })
     await ui.press({ key: 'compact' })
     await ui.unmount()
@@ -5293,11 +5311,13 @@ const NEVER: [string, ($: Engine, run: Long) => Promise<unknown>][] = [
     await run.ends($, 'm1')
   }],
   ['the person wrote right after the turn', async ($, run) => {
+    run.save('m1')
     await $.turn.complete({ ...done('Still going.'), turnId: 'm1' })
     await typed($, 'also the logout')
     await run.clock.advance(5000)
   }],
   ['a new turn already runs', async ($, run) => {
+    run.save('m1')
     await $.turn.complete({ ...done('Still going.'), turnId: 'm1' })
     await begin($, 'm2', '')
     await run.clock.advance(5000)
@@ -5457,3 +5477,431 @@ test('TC10: an answer typed while a later turn runs ends the wait, so the chat c
   await ends($, 'm3')
   expect(compacted).toHaveLength(1)
 })
+
+// Before boss compacts a chat by itself, its notes must be saved in that same turn.
+const SAVE_FAILED = 'Boss could not save its notes, so it did not shorten this long chat. It goes on as it is.'
+const RUN = `${SCRATCH}/boss-run-login.md`
+// A long chat with a builder running and nothing saved. `hasPicker`: the question picker is listed.
+async function unsaved($: Engine, on: On, { isHosted = false, hasPicker = true, tool = undefined as Parameters<typeof session>[1], env = {} } = {}) {
+  const run = long(on, isHosted, tool, env)
+  run.state.isSaving = false
+  on('classic.SessionStart', () => ({}))
+  on('tool.list', () => ({ value: hasPicker ? [{ name: 'AskUserQuestion', description: '', mcp: false }] : [] }))
+  await begin($, 'm1')
+  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  const stop = async (answer = 'The builder is still going.', isActive = false) => (await $.classic.Stop({ stop_hook_active: isActive, last_assistant_message: answer })).block
+  // The end of the turn with no notes of this turn: what boss was told, if anything.
+  const misses = async (turnId: string, text = '') => {
+    await begin($, turnId, text)
+    const told = await stop()
+    await run.ends($, turnId)
+    return told
+  }
+  const after = async () => (await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext ?? []
+  return { ...run, stop, misses, after, tries: () => (isHosted ? run.ranCommands.filter(one => one.command === 'compact').length : run.compacted.length) }
+}
+
+for (const isHosted of [false, true]) {
+  const where = isHosted ? 'hosted' : 'terminal'
+  for (const hasPicker of [true, false]) {
+    test(`SN1: at the limit with no notes the reply goes back once to save them, and nothing compacts (${where}, ${hasPicker ? 'picker' : 'no picker'})`, async ($, on) => {
+      const { stop, ends, tries, append, toasts } = await unsaved($, on, { isHosted, hasPicker })
+      append('GOAL: add login')
+      const told = (await stop()) ?? ''
+      for (const part of [RUN, '## NOW m1\nNEXT: ', '\nRUNNING: Add login-id: Builder, Add login\nASK: ', 'Append', 'nothing else', 'no other work', '***']) expect(told, part).toContain(part)
+      // The last message is all a terminal shows after a compaction, and all a headless run returns.
+      expect(told).toContain('send your last reply again, word for word')
+      expect(told).not.toContain('Notes saved')
+      await ends($, 'm1', 'Notes saved.')
+      expect([tries(), toasts]).toEqual([0, []])
+    })
+  }
+
+  test(`SN2: the notes saved in this turn let the chat compact once, and the summary is told where they are (${where})`, async ($, on) => {
+    const { stop, ends, tries, save, compacted, ranCommands, toasts } = await unsaved($, on, { isHosted })
+    expect(await stop()).toContain('## NOW m1')
+    save('m1')
+    expect(await stop('Notes saved.', true)).toBeUndefined()
+    await ends($, 'm1', 'Notes saved.')
+    expect([tries(), toasts]).toEqual([1, [TIDY_TOAST]])
+    expect(isHosted ? ranCommands[0]?.args : compacted[0]).toContain(RUN)
+    // Shortened already: no more asking until the chat was short again.
+    await begin($, 'm2', '')
+    expect(await stop()).toBeUndefined()
+    await ends($, 'm2')
+    expect(tries()).toBe(1)
+  })
+
+  test(`SN10: after a compaction boss gets the path, the running agents, the person's last message and its notes (${where})`, async ($, on) => {
+    const { after, save, ends } = await unsaved($, on, { isHosted })
+    await typed($, `No, use the blue button. ${'x'.repeat(2000)}`)
+    await begin($, 'm2', 'No, use the blue button.')
+    save('m2', { next: 'wait for the builder, then inspect', ask: `> No, use the blue button.\n> ${'y'.repeat(5000)}` })
+    await ends($, 'm2')
+    const [first, back = '', ...more] = await after()
+    expect([first, more]).toEqual([AFTER_COMPACT, []])
+    for (const part of [RUN, 'Add login-id: Builder, Add login', 'No, use the blue button. xxx', 'NEXT: wait for the builder, then inspect', '> No, use the blue button.']) expect(back, part).toContain(part)
+    expect(/x{20,}/.exec(back)?.[0].length).toBe(1000 - 'No, use the blue button. '.length)
+    const head = 'NEXT: wait for the builder, then inspect\nRUNNING: Add login-id: Builder, Add login\nASK: > No, use the blue button.\n> '
+    expect(/y+/.exec(back)?.[0].length).toBe(4000 - head.length)
+    expect(back).not.toContain('older than the last work')
+  })
+}
+
+const BAD: [string, (run: Long) => void][] = [
+  ['they are another turn\'s, with an unrelated newer line', run => {
+    run.save('m0')
+    run.append('Tried: the old route, it failed')
+  }],
+  ['a later block is another turn\'s', run => {
+    run.save('m1')
+    run.save('m0')
+  }],
+  ['NEXT is empty', run => run.save('m1', { next: '' })],
+  ['ASK is empty', run => run.save('m1', { ask: '' })],
+  ['the running agent is not named', run => run.save('m1', { running: 'none' })],
+  ['the notes are only in an older file', run => {
+    run.save('m1')
+    run.append('GOAL: other', 'boss-run-other.md')
+  }],
+  ['the folder cannot be read', run => {
+    run.save('m1')
+    run.state.canList = false
+  }],
+  ['the file cannot be read', run => {
+    run.save('m1')
+    run.state.canRead = false
+  }],
+]
+for (const [what, go] of BAD) {
+  test(`SN3: no compaction when ${what}, and the next turn asks again`, async ($, on) => {
+    const run = await unsaved($, on)
+    go(run)
+    expect(await run.stop()).toContain('## NOW m1')
+    await run.ends($, 'm1', 'Notes saved.')
+    expect(run.compacted).toEqual([])
+    await begin($, 'm2', '')
+    expect(await run.stop()).toContain('## NOW m2')
+  })
+}
+
+test('SN3: notes that name no running agent must say none', async ($, on) => {
+  const { ends, compacted, save, stop } = await unsaved($, on)
+  await $.turn.complete(done('STATUS: BLOCKED', 'Add login-id'))
+  await spawn($, 'boss:errand', 'Look', 'haiku')
+  await $.turn.complete(done('ANSWER: one route.', 'Look-id'))
+  expect(await stop('Still failing: the build is stuck, not tried the way you\'d use it.')).toContain('\nRUNNING: none\n')
+  save('m1', { running: '' })
+  await ends($, 'm1')
+  expect(compacted).toEqual([])
+  await begin($, 'm2', '')
+  save('m2', { running: 'none' })
+  await ends($, 'm2')
+  expect(compacted).toHaveLength(1)
+})
+
+test('SN3: an agent that ended while the notes were written does not spoil them', async ($, on) => {
+  const { ends, compacted, save, stop } = await unsaved($, on)
+  expect(await stop()).toContain('RUNNING: Add login-id')
+  save('m1')
+  await $.turn.complete(done('STATUS: BLOCKED', 'Add login-id'))
+  await ends($, 'm1', 'Notes saved.')
+  expect(compacted).toHaveLength(1)
+})
+
+test('SN3: an outside job is named in the ask, and notes that name it, or say none, are good', async ($, on) => {
+  const { ends, compacted, save, stop, state } = await unsaved($, on, { tool: e => (e.tool === 'Bash' ? launched('task-p-1') : { result: {} }) as never })
+  await $.turn.complete(done('STATUS: BLOCKED', 'Add login-id'))
+  await $.tool.call({ tool: 'Bash', command: 'node /x/codex-companion.mjs task --cwd /s "review it" --background' })
+  state.answer = 'skip'
+  const told = (await stop()) ?? ''
+  const running = /^RUNNING: (.*)$/m.exec(told)?.[1] ?? ''
+  expect(running).toContain('task-p-1: Codex')
+  save('m1', { running })
+  await ends($, 'm1', 'Notes saved.')
+  expect(compacted).toHaveLength(1)
+  await begin($, 'm2', '')
+  save('m2', { running: 'none' })
+  await ends($, 'm2')
+  expect(compacted).toHaveLength(2)
+})
+
+for (const [what, id, result] of [
+  ['a detached Codex job', 'task-p-1', launched('task-p-1')],
+  ['a Codex job in a background command', 'bg:bx1', { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bx1' } }],
+] as const) {
+  test(`SN3: ${what} named in notes saved by a command still runs, and is handed back`, async ($, on) => {
+    const { after } = await unsaved($, on, { tool: e => (/ task /.test(e.command ?? '') ? result : { result: { stdout: 'ok', stderr: '', interrupted: false } }) as never })
+    await $.turn.complete(done('STATUS: BLOCKED', 'Add login-id'))
+    await $.tool.call({ tool: 'Bash', command: 'node /x/codex-companion.mjs task --cwd /s "review it" --background' })
+    for (const heading of ["cat >> /s/boss-run-login.md <<'E'\n## NOW m1", "printf '%s\\n' '## NOW m1"]) {
+      await $.tool.call({ tool: 'Bash', command: `${heading}\nNEXT: read the result of the review, codex-companion.mjs result ${id}\nRUNNING: ${id}: Codex, Codex review\nASK: > review it'` })
+    }
+    const [, back = ''] = await after()
+    expect(back).toContain(`Running now: ${id}: Codex, Codex review`)
+    // Reading its output still ends it.
+    await $.tool.call({ tool: 'Bash', command: `node /x/codex-companion.mjs result ${id.replace('bg:', '')} --cwd /s` })
+    expect((await after())[1] ?? '').not.toContain(id)
+  })
+}
+
+test('SN4: with no run file boss is given one to create; of several, the newest counts', async ($, on) => {
+  const { stop, ends, save, append, compacted } = await unsaved($, on)
+  append('not a run file', 'notes.md')
+  expect(await stop()).toContain(`${SCRATCH}/boss-run-notes.md`)
+  append('GOAL: other', 'boss-run-a.md')
+  append('GOAL: add login', 'boss-run-b.md')
+  await ends($, 'm1')
+  await begin($, 'm2', '')
+  expect(await stop()).toContain(`${SCRATCH}/boss-run-b.md`)
+  save('m2', {}, 'boss-run-a.md')
+  await ends($, 'm2')
+  expect(compacted).toHaveLength(1)
+})
+
+test('SN4: with no scratch folder known there is nowhere to save, so nothing is asked and nothing compacts', async ($, on) => {
+  const { misses, state, compacted, toasts } = await unsaved($, on)
+  state.hasScratch = false
+  for (const turnId of ['m2', 'm3', 'm4']) expect(await misses(turnId)).toBeUndefined()
+  expect([compacted, toasts]).toEqual([[], []])
+})
+
+test('SN4: a temp folder every chat shares is no place for notes: nothing is asked, read or handed back from it', async ($, on) => {
+  const folder = '/private/tmp/claude-501'
+  const { stop, ends, state, compacted, after, append } = await unsaved($, on, { env: { TMPDIR: folder } })
+  append('GOAL: another chat', 'boss-run-other.md')
+  Object.assign(state, { hasScratch: false, folder })
+  expect(await stop()).toBeUndefined()
+  await ends($, 'm1')
+  expect(compacted).toEqual([])
+  const [, back = ''] = await after()
+  expect(back).toContain('Add login-id: Builder, Add login')
+  expect(back).not.toContain('boss-run-other')
+})
+
+for (const ask of ['1. Which page? — I\'d pick home\nReply "go" and I start.', 'Ready. Reply "go" and I start.', '1. Which page should open first?\n2. Which colour?\nTell me.', 'The page is built. Which colour do you want?', 'The page is built. Which colour do you want? I\'d pick blue.', 'The page is built. Want me to push it?']) {
+  test(`SN5: a reply that asks the person is never sent back to save: ${ask.slice(0, 60)}`, async ($, on) => {
+    const { stop, ends, compacted, save } = await unsaved($, on)
+    expect((await stop(ask)) ?? '').not.toContain('## NOW')
+    save('m1')
+    await ends($, 'm1', ask)
+    expect(compacted).toEqual([])
+    // Answered, the next turn that asks nothing is sent back.
+    await typed($, 'blue')
+    await begin($, 'm2', 'blue')
+    expect(await stop()).toContain('## NOW m2')
+  })
+}
+
+test('SN6: one ask a turn, also when a reply already went back for this task, and alone it uses up no other check', async ($, on) => {
+  const { stop } = await unsaved($, on)
+  const CLAIM = 'Done. (learned: keep reports short)'
+  const SAVE_FIRST = 'Write the lesson and read it back before saying it is saved.'
+  expect(await stop('Still going.', true)).toBeUndefined()
+  expect(await stop()).toContain('## NOW m1')
+  expect(await stop()).toBeUndefined()
+  // Sent alone it left the reply checks as they were: this one still goes back, with the next ask in the same message.
+  await begin($, 'm2', '')
+  const both = (await stop(CLAIM)) ?? ''
+  expect(both.startsWith(`${SAVE_FIRST}\n`)).toBe(true)
+  expect(both).toContain('## NOW m2')
+  expect(both).toContain('word for word, corrected as the points above ask')
+  // That reply check is now used up for this task; the ask to save is not.
+  await begin($, 'm3', '')
+  const alone = (await stop(CLAIM)) ?? ''
+  expect(alone).toContain('## NOW m3')
+  expect(alone).not.toContain(SAVE_FIRST)
+})
+
+test('SN7: a message or a new turn between the save and the compaction stops it, and the new turn needs its own save', async ($, on) => {
+  const { stop, compacted, save, ends, clock } = await unsaved($, on)
+  save('m1')
+  await $.turn.complete({ ...done('Notes saved.'), turnId: 'm1' })
+  await clock.advance(1000)
+  await typed($, 'also the logout')
+  await clock.advance(5000)
+  expect(compacted).toEqual([])
+  await begin($, 'm2', 'also the logout')
+  expect(await stop()).toContain('## NOW m2')
+  save('m2')
+  await $.turn.complete({ ...done('Notes saved.'), turnId: 'm2' })
+  await clock.advance(1000)
+  await begin($, 'm3', '')
+  await clock.advance(5000)
+  expect(compacted).toEqual([])
+  expect(await stop()).toContain('## NOW m3')
+  await ends($, 'm3')
+  expect(compacted).toEqual([])
+})
+
+test('SN7: an agent started after the save stops the compaction', async ($, on) => {
+  const { compacted, save, clock } = await unsaved($, on)
+  save('m1')
+  await $.turn.complete({ ...done('Notes saved.'), turnId: 'm1' })
+  await clock.advance(1000)
+  await spawn($, 'boss:errand', 'Look', 'haiku')
+  await clock.advance(5000)
+  expect(compacted).toEqual([])
+})
+
+test('SN8: three misses in a row: one toast, no more asking; a message allows one more try; a good save compacts', async ($, on) => {
+  const { misses, stop, toasts, compacted, save, ends } = await unsaved($, on)
+  for (const turnId of ['m2', 'm3', 'm4']) expect(await misses(turnId)).toContain(`## NOW ${turnId}`)
+  expect(toasts).toEqual([SAVE_FAILED])
+  expect(await misses('m5')).toBeUndefined()
+  await typed($, 'use blue')
+  expect(await misses('m6', 'use blue')).toContain('## NOW m6')
+  expect(await misses('m7')).toBeUndefined()
+  expect([toasts, compacted]).toEqual([[SAVE_FAILED], []])
+  await typed($, 'and bigger')
+  await begin($, 'm8', 'and bigger')
+  expect(await stop()).toContain('## NOW m8')
+  save('m8')
+  await ends($, 'm8', 'Notes saved.')
+  expect(compacted).toHaveLength(1)
+})
+
+test('SN8: a turn read below the limit starts the count over', async ($, on) => {
+  const { misses, toasts, state } = await unsaved($, on)
+  await misses('m2')
+  await misses('m3')
+  state.tokens = 60_000
+  expect(await misses('m4')).toBeUndefined()
+  state.tokens = 300_000
+  await misses('m5')
+  await misses('m6')
+  expect(toasts).toEqual([])
+  await misses('m7')
+  expect(toasts).toEqual([SAVE_FAILED])
+})
+
+test('SN8: a good save starts the count over, even when that compaction did not run', async ($, on) => {
+  const { misses, toasts, state, save, stop, ends, compacted } = await unsaved($, on)
+  await misses('m2')
+  await misses('m3')
+  state.answer = 'skip'
+  await begin($, 'm4', '')
+  await stop()
+  save('m4')
+  await ends($, 'm4', 'Notes saved.')
+  expect(compacted).toHaveLength(1)
+  await misses('m5')
+  await misses('m6')
+  expect(toasts).toEqual([])
+  await misses('m7')
+  expect(toasts).toEqual([SAVE_FAILED])
+})
+
+test('SN8: a save the person interrupted is no miss', async ($, on) => {
+  const { stop, ends, toasts } = await unsaved($, on)
+  for (const turnId of ['m2', 'm3', 'm4', 'm5']) {
+    await begin($, turnId, '')
+    expect(await stop()).toContain(`## NOW ${turnId}`)
+    await ends($, turnId, 'Notes', { isAborted: true, reason: 'aborted' })
+  }
+  expect(toasts).toEqual([])
+})
+
+test('SN9: a turn never asked to save is no miss', async ($, on) => {
+  const { misses, ends, toasts } = await unsaved($, on)
+  for (const turnId of ['m2', 'm3', 'm4', 'm5']) {
+    await begin($, turnId, '')
+    await ends($, turnId)
+  }
+  expect(toasts).toEqual([])
+  for (const turnId of ['m6', 'm7']) expect(await misses(turnId)).toContain(`## NOW ${turnId}`)
+  expect(toasts).toEqual([])
+})
+
+test('SN10: notes older than the last turn are not handed back; without a readable file the rules still come', async ($, on) => {
+  const { after, save, ends, state, files } = await unsaved($, on)
+  save('m1', { next: 'the old step' })
+  await begin($, 'm2', '')
+  await ends($, 'm2')
+  let [first, back = ''] = await after()
+  expect(first).toBe(AFTER_COMPACT)
+  for (const part of [RUN, 'older than the last work', 'Add login-id: Builder, Add login']) expect(back, part).toContain(part)
+  expect(back).not.toContain('the old step')
+  state.canRead = false
+  ;[first, back = ''] = await after()
+  expect(first).toBe(AFTER_COMPACT)
+  expect(back).toContain(RUN)
+  files.clear()
+  ;[first, back = ''] = await after()
+  expect(first).toBe(AFTER_COMPACT)
+  expect(back).toContain('Add login-id: Builder, Add login')
+  for (const part of [SCRATCH, 'older than the last work']) expect(back, part).not.toContain(part)
+})
+
+test('SN10: a typed /compact is not handed back as the last message', async ($, on) => {
+  const { after } = await unsaved($, on)
+  await typed($, '/compact keep the plan')
+  const [, back = ''] = await after()
+  expect(back).toContain('Add login-id: Builder, Add login')
+  for (const part of ['/compact', 'last message']) expect(back, part).not.toContain(part)
+})
+
+test('SN10: what the person picked or pressed after their last message is handed back too, until they type again', async ($, on) => {
+  const { after, ends } = await unsaved($, on, { tool: () => ({ result: { questions: [], answers: { 'Which colour?': 'Blue' }, response: 'and bigger' } }) as never })
+  await typed($, 'build the page')
+  await begin($, 'm2', 'build the page')
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Which colour?' }] } as never)
+  await ends($, 'm2', '1. Which page? — I\'d pick home\nReply "go" and I start.')
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'go' })
+  await ui.unmount()
+  const [, back = ''] = await after()
+  expect(back).toContain('last message, word for word:\nbuild the page')
+  expect(back).toContain('Answered since, oldest first: Which colour? Blue; and bigger; go')
+  await typed($, 'use red')
+  const [, later = ''] = await after()
+  expect(later).toContain('use red')
+  expect(later).not.toContain('Answered since')
+})
+
+test('SN10: a chat without boss gets nothing after a compaction', async ($, on) => {
+  const { save } = long(on)
+  on('classic.SessionStart', () => ({}))
+  await typed($, 'what does this file do')
+  await begin($, 'm1', 'what does this file do')
+  save('m1')
+  expect((await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext ?? []).toEqual([])
+})
+
+test('SN11: below the limit, with auto-compaction off, or with no run on the card, nothing is sent back to save', async ($, on) => {
+  const { stop, state, asked } = await unsaved($, on)
+  for (const tokens of [299_999, undefined]) {
+    state.tokens = tokens
+    expect(await stop()).toBeUndefined()
+  }
+  expect(asked).toEqual([])
+  state.tokens = 300_000
+  state.isAuto = false
+  expect(await stop()).toBeUndefined()
+  state.isAuto = true
+  await begin($, 'm2', '')
+  expect(await stop()).toContain('## NOW m2')
+  await $.turn.complete(done('STATUS: DONE', 'Add login-id'))
+  await inspected($, 'Check login', PASSED)
+  await finish($, 'm2', 'Done: the login page works.')
+  await typed($, 'what does this file do')
+  await begin($, 'm3', 'what does this file do')
+  expect((await stop('It starts the server.')) ?? '').not.toContain('## NOW')
+})
+
+for (const isHosted of [false, true]) {
+  test(`SN12: the button compacts nothing when its handoff fails, and says so (${isHosted ? 'hosted' : 'terminal'})`, async ($, on) => {
+    const run = long(on, isHosted)
+    run.state.percent = 94
+    run.state.hasHandoff = false
+    await begin($, 'm1')
+    await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await ui.press({ key: 'compact' })
+    await ui.unmount()
+    await run.clock.advance(5000)
+    expect(run.ranCommands.map(one => one.command)).toEqual(['boss:handoff'])
+    expect(run.compacted).toEqual([])
+    expect(run.toasts).toEqual(['Boss: the save failed, so nothing was compacted. Try /boss:handoff, or /compact to shorten the chat without it.'])
+  })
+}

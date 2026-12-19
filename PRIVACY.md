@@ -4,7 +4,7 @@ Boss is a Claude Code plugin. It comes in two builds: the one in Anthropic's plu
 
 **What it reads.** The files and command output in the repo you are working in, through your own Claude Code session, only to do the task you asked for.
 
-**The live card.** It reads boss's own agent events in the session, Claude Code's usage numbers (context % and plan limit %), and the modified times of files a proven test covers. It saves small settings (hidden, compact, a daily run count) through Claude Code's plugin store on this machine. It sends nothing anywhere.
+**The live card.** It reads boss's own agent events in the session, Claude Code's usage numbers (context % and plan limit %), and the modified times of files a proven test covers. In a long chat it also reads boss's own notes file in the session's scratch folder, to check it is saved before the chat is compacted. After a compaction it gives the last notes, your last message and the answers you picked since back to the same chat. It saves small settings (hidden, compact, a daily run count) through Claude Code's plugin store on this machine. It sends nothing anywhere.
 
 **What it stores.** When you state a standing preference ("keep reports short"), boss saves it to Claude Code's own auto-memory on your machine. It offers a one-line addition to `~/.claude/CLAUDE.md` and writes it only if you say yes. It never stores passwords, tokens or keys. The handoff is separate: `/boss:handoff` only prints a checkpoint in chat for you to keep. Boss does not store or read it.
 
