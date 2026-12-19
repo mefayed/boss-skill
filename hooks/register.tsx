@@ -190,6 +190,8 @@ const typedOver = new Map<string, string>()
 let asked: { text: string; shows?: Promise<boolean> } | null = null
 // What they picked or pressed since that message, oldest first: no message of theirs carries it.
 let answers: string[] = []
+// When the last PASS a new ask cleared from the card came: the builds before it stay proven.
+let passedAt = -1
 // What was hidden since, by value, until "show it" or two more messages of the person's.
 let hidden: { secrets: Map<string, string>; turns: number } | null = null
 const JUDGE = 'Read the message a person typed. Answer SHOW only if it clearly asks to see the value of a secret of the kind named, else HIDE. One word.'
@@ -459,7 +461,7 @@ async function builderBack($: $, told: Set<string>): Promise<string[]> {
 async function unproven($: $, answer: string, asked: boolean, sent: Set<string>): Promise<string | null> {
   const { jobs, proof, agents } = await read($, live)
   // A builder is proven only by a verdict that came after it, never by an inspector merely starting.
-  const doneAt = proof?.verdict != null ? (proof.doneAt ?? -1) : -1
+  const doneAt = Math.max(passedAt, proof?.verdict != null ? (proof.doneAt ?? -1) : -1)
   const open = Object.entries(agents)
     .filter(([id, a]) => isBuilder(a.lane) && a.endedAt !== undefined && a.stopped !== true && !sent.has(id) && doneAt < a.endedAt)
     .map(([id]) => id)
@@ -1423,6 +1425,7 @@ export const register: Register = on => {
     let isNewAsk = false
     await update($, live, s => {
       isNewAsk = Object.keys(s.jobs).length === 0 && !s.isWaiting
+      if (isNewAsk && s.proof?.verdict === 'PASS') passedAt = s.proof.doneAt ?? passedAt
       return {
         ...s,
         isWaiting: false,

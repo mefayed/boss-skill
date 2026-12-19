@@ -3458,6 +3458,35 @@ test('H13: silent on a Reply go ask or a picker turn, which fire on the next pla
   expect(await finalReply($, 'Pushed.')).toBeUndefined()
 })
 
+test('H13: a passed build stays settled when the person asks something else; new work by the same builder is owed again', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm1')
+  const id = await built($)
+  await clock.advance(1000)
+  await inspected($, 'Check login', PASSED)
+  expect(await finalReply($, 'Login added and proven.')).toBeUndefined()
+  for (const turnId of ['m2', 'm3']) {
+    await typed($, 'what does this file do')
+    await begin($, turnId, 'what does this file do')
+    expect(await finalReply($, 'It starts the server.')).toBeUndefined()
+  }
+  await clock.advance(1000)
+  await $.turn.complete(done('STATUS: DONE', 'Add login-id'))
+  expect(await finalReply($, 'Login changed.')).toBe(SENT_BACK)
+  expect(id).toBe('Add login-id')
+})
+
+test('H13: a failed check the person was not told of still goes back after their next message', async ($, on) => {
+  const { clock } = boss(on)
+  await begin($, 'm1')
+  await built($)
+  await clock.advance(1000)
+  await inspected($, 'Check login', UNCHECKED)
+  await typed($, 'what does this file do')
+  await begin($, 'm2', 'what does this file do')
+  expect(await finalReply($, 'Login added.')).toBe(SENT_BACK)
+})
+
 test('H13: silent on a clean PASS after an inspector; a NOT CHECKED board sends back a reply that hides it', async ($, on) => {
   const { clock } = boss(on)
   await begin($, 'm1')
