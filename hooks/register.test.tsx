@@ -43,7 +43,7 @@ async function spawn($: Engine, subagentType: string, description: string, model
     description,
     subagentType,
     model,
-    provider: { plugin: 'boss', tier: 'user' },
+    provider: { plugin: 'boss@synced', tier: 'user' },
     parentModel: 'claude-opus',
     background: true,
     fork: false,
@@ -282,7 +282,7 @@ async function resume($: Engine, subagentType: string, description: string, mess
     prompt: message,
     description,
     subagentType,
-    provider: { plugin: 'boss', tier: 'user' },
+    provider: { plugin: 'boss@synced', tier: 'user' },
     parentModel: 'claude-opus',
     background: true,
     fork: false,
@@ -352,7 +352,7 @@ async function briefed($: Engine, repo: string, description = 'Fix home') {
     prompt: `GOAL: fix it\nREPO: ${repo}  \nFILES: a.ts`,
     description,
     subagentType: 'boss:builder',
-    provider: { plugin: 'boss', tier: 'user' },
+    provider: { plugin: 'boss@synced', tier: 'user' },
     parentModel: 'claude-opus',
     background: true,
     fork: false,
@@ -1835,10 +1835,11 @@ test('context and the usage limit show quietly left of the buttons, under the ca
 // --- Real boss flows: the main turn's start and end driven as the engine raises them. ---
 
 // A boss session whose main loop the test drives: no test leans on BAND's isWorking.
-function session(on: On, tool?: (e: { tool: string; command?: string; file_path?: string }) => unknown) {
+const starts = (e: { description: string }) => ({ model: 'claude-sonnet-4-5', agentId: `${e.description}-id` })
+function session(on: On, tool?: (e: { tool: string; command?: string; file_path?: string }) => unknown, spawns: (e: Spawned & { description: string }) => object = starts) {
   const toasts: string[] = []
   const clock = mock.clock(on)
-  on('agent.spawn', (_, e) => ({ model: 'claude-sonnet-4-5', agentId: `${e.description}-id` }))
+  on('agent.spawn', (_, e) => spawns(e) as never)
   on('tool.call', (_, e) => (tool === undefined ? { result: {} } : tool(e as never)) as never)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
@@ -2133,8 +2134,8 @@ test('C3: the reply check stays out of a session that never ran boss', async ($,
 
 // A boss session with a home folder, so memory files are known.
 const MEM = '/home/me/.claude/projects/-repo/memory'
-function boss(on: On, tool?: Parameters<typeof session>[1]) {
-  const run = session(on, tool)
+function boss(on: On, tool?: Parameters<typeof session>[1], spawns?: Parameters<typeof session>[2]) {
+  const run = session(on, tool, spawns)
   mock.env(on, { HOME: '/home/me' })
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.root', () => ({ value: '/repo' }))
@@ -2822,7 +2823,7 @@ test('E4: REPO lines in the shapes briefs use, and a second REPO line adds a roo
   const brief = async (repo: string, description: string) => {
     const ran = (await $.agent.spawn({
       tool_use_id: `t-${description}`, prompt: `GOAL: fix it\n${repo}\nFILES: a.ts`, description, subagentType: 'boss:builder',
-      provider: { plugin: 'boss', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
+      provider: { plugin: 'boss@synced', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
     })) as { agentId?: string; deny?: string }
     return ran
   }
@@ -2864,7 +2865,7 @@ function delivers(on: On) {
   on('agent.report', (_, e) => ({ text: e.text }))
 }
 async function report($: Engine, agentId: string, subagentType: string, text: string) {
-  const ran = await $.agent.report({ agentId, subagentType, provider: { plugin: 'boss', tier: 'user' }, status: 'completed', text })
+  const ran = await $.agent.report({ agentId, subagentType, provider: { plugin: 'boss@synced', tier: 'user' }, status: 'completed', text })
   return ran.text
 }
 // Built at run time, so no scanner takes the fixtures for live keys.
@@ -2919,7 +2920,7 @@ test('R3: a foreground, a background and a resumed boss agent report masked', as
   const secret = `found sk-${KEY(40)} in logs`
   await $.agent.spawn({
     tool_use_id: 't-fg', prompt: 'REPO: /repo\nbrief', description: 'Look up', subagentType: 'boss:errand',
-    provider: { plugin: 'boss', tier: 'user' }, parentModel: 'claude-opus', background: false, fork: false,
+    provider: { plugin: 'boss@synced', tier: 'user' }, parentModel: 'claude-opus', background: false, fork: false,
   })
   expect(await report($, 'Look up-id', 'boss:errand', secret)).toBe('found *** in logs')
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet')
@@ -3367,7 +3368,7 @@ const ONE_BRIEF = `FIRST HUMAN TEST: open /login, sign in, see the home page\n${
 const inspector = async ($: Engine, prompt: string, description = 'Check login') =>
   (await $.agent.spawn({
     tool_use_id: `t-${description}`, prompt, description, subagentType: 'boss:inspector',
-    provider: { plugin: 'boss', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
+    provider: { plugin: 'boss@synced', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
   })) as { agentId?: string; deny?: string }
 
 test('H12: a phase-1 brief and the one-brief fallback pass; a brief with no ASK is refused once a turn, then passes', async ($, on) => {
@@ -4388,7 +4389,7 @@ test('T12: a refused builder, a plan critic or an inspector is no dispatch for t
     description: 'No repo',
     subagentType: 'boss:builder',
     model: 'sonnet',
-    provider: { plugin: 'boss', tier: 'user' },
+    provider: { plugin: 'boss@synced', tier: 'user' },
     parentModel: 'claude-opus',
     background: false,
     fork: false,
@@ -4829,7 +4830,7 @@ test('SH14: a reader needs REPO, only reads, and shows on the card by name', asy
   shipping(on)
   const bare = await $.agent.spawn({
     tool_use_id: 't-bare', prompt: `PARTS: ${PARTS}`, description: 'bare', subagentType: 'boss:reader',
-    provider: { plugin: 'boss', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
+    provider: { plugin: 'boss@synced', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
   })
   expect((bare as { deny?: string }).deny).toBe('boss-live: add REPO: <absolute path> to the brief')
   const id = await spawn($, 'boss:reader', 'Read the release', 'opus', `PARTS: ${PARTS}`)
@@ -4960,4 +4961,499 @@ test('SH23: a ship is remembered over a reload: a reader from before it does not
   await run.clock.advance(1000)
   await $.session.start({ cwd: '/repo', surface: 'vscode' } as never)
   expect(await push($)).toBe(SENDS(283))
+})
+
+// Light builders: a builder whose brief names no connector or skill starts without their listings.
+const BUILDER_FILE = (effort = '') => `---\nname: builder\ndescription: Implements one task.\n${effort}disallowedTools: Agent\n---\nCopyright line.\n\nYou are an implementer.${effort === '' ? '' : ' Deep.'}\n`
+const LIGHT_TOOLS = ['Read', 'Write', 'Edit', 'NotebookEdit', 'Glob', 'Grep', 'Bash', 'WebFetch', 'WebSearch']
+const NO_LIGHT = "a hook's subagentType 'boss:builder-light' names no agent this call can dispatch (available: boss:builder)"
+type Spawned = { subagentType: string; prompt: string; resume?: unknown }
+async function lighter($: Engine, on: On, how: { refuses?: boolean; noRegister?: boolean; noTurn?: boolean; noLists?: boolean } = {}) {
+  const spawned: Spawned[] = []
+  const registered: Record<string, unknown>[] = []
+  // What reaches the engine, and an engine that does not know the light type.
+  const run = boss(on, undefined, e => {
+    spawned.push({ subagentType: e.subagentType, prompt: e.prompt, resume: e.resume })
+    return how.refuses === true && e.subagentType.endsWith('-light') ? { deny: NO_LIGHT } : starts(e)
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }) as never)
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('agent.register', (_, e) => {
+    if (how.noRegister === true) return { deny: 'no agent types here' }
+    registered.push({ ...e })
+    return { value: { agent: `boss:${e.name}` } }
+  })
+  on('fs.read', (_, e) => {
+    if (e.path.endsWith('/agents/builder.md')) return { value: BUILDER_FILE() }
+    if (e.path.endsWith('/agents/builder-deep.md')) return { value: BUILDER_FILE('effort: high\n') }
+    if (e.path === '/home/me/.claude/CLAUDE.md') return { value: '## Boss lessons\n- When naming a test: use plain words\n' }
+    return { deny: `ENOENT: ${e.path}` }
+  })
+  const tool = (name: string, mcp = false) => ({ name, description: '', mcp })
+  on('tool.list', () => (how.noLists === true ? { deny: 'no list' } : { value: [tool('Bash'), tool('Read'), tool('Monitor'), tool('mcp__claude_ai_Acme_Tickets__search', true), tool('mcp__plugin_kit_web-driver__open', true)] }))
+  on('command.list', () => ({
+    value: [
+      { name: 'diff', description: '', source: 'builtin' },
+      { name: 'run', description: '', source: 'builtin' },
+      { name: 'tidy', description: '', source: 'builtin' },
+      { name: 'moodboard', description: '', source: 'user' },
+      { name: 'kit:page-design', description: '', source: 'plugin', plugin: 'kit' },
+    ],
+  }))
+  on('classic.PostToolUse', () => ({}))
+  on('agent.list', () => ({ value: [{ id: 'old-id', type: 'boss:builder-light' }, { id: 'deep-id', type: 'boss:builder-deep-light' }, { id: 'theirs-id', type: 'other:builder-light' }] }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'vscode' } as never)
+  if (how.noTurn !== true) await begin($, 'm1')
+  return { ...run, spawned, registered, types: () => spawned.map(one => one.subagentType) }
+}
+
+test('LB1: a plain brief starts the light builder, deep the deep one; both come from the builder files', async ($, on) => {
+  const { types, registered } = await lighter($, on)
+  expect(registered.map(one => [one.name, one.prompt, one.effort, one.tools])).toEqual([
+    ['builder-light', 'Copyright line.\n\nYou are an implementer.', undefined, LIGHT_TOOLS],
+    ['builder-deep-light', 'Copyright line.\n\nYou are an implementer. Deep.', 'high', LIGHT_TOOLS],
+  ])
+  await spawn($, 'boss:builder', 'a')
+  await spawn($, 'builder', 'b', undefined, `${BRIEF}\nTOOLS: none`)
+  await spawn($, 'boss:builder-deep', 'c', undefined, 'TOOLS: Bash, Read; `npm run build`, git diff, rg\nDONE WHEN: the tickets page shows')
+  await spawn($, 'boss:builder', 'c2', undefined, '## Tools\nnone\nGOAL: Tickets are listed by date, and the tidy page stays')
+  // The other lanes keep their own type.
+  await spawn($, 'boss:inspector', 'inspector d')
+  await spawn($, 'boss:errand', 'e')
+  expect(types()).toEqual(['boss:builder-light', 'boss:builder-light', 'boss:builder-deep-light', 'boss:builder-light', 'boss:inspector', 'boss:errand'])
+  // A second start registers again without harm.
+  await $.session.start({ cwd: '/repo', surface: 'vscode' } as never)
+  await spawn($, 'boss:builder', 'f')
+  expect(types().at(-1)).toBe('boss:builder-light')
+})
+
+for (const [what, brief] of [
+  ['an MCP tool anywhere in the brief', 'FACTS: the rows come from mcp__acme__rows'],
+  ['the word connector', 'TOOLS: the tickets connector'],
+  ['the word skill on a later line', 'TOOLS:\n- npm test\n- the debugging skill\nFACTS: x'],
+  ['a bold header', '**TOOLS:** any MCP server you need'],
+  ['a session server', 'TOOLS: npm test, Tickets for the rows'],
+  ['a plugin\'s server', 'TOOLS: web-driver to open the page'],
+  ['a person\'s skill', 'TOOLS: start from moodboard'],
+  ['a plugin\'s skill by its short name', 'TOOLS: npm test; page-design'],
+  ['a built-in skill on its own', 'TOOLS: npm test, /tidy'],
+  ['a tool the light builder lacks', 'TOOLS: Monitor'],
+  ['a connector in its goal', 'GOAL: use the Acme Tickets connector to list the rows'],
+  ['a connector in its facts, with TOOLS none', 'TOOLS: none\nFACTS: read the rows with the Acme Tickets connector'],
+  ['a skill in its facts, with TOOLS none', 'TOOLS: none\nFACTS: follow the kit:page-design skill'],
+  ['a namespaced skill alone in its facts', 'TOOLS: none\nFACTS: kit:page-design has the layout rules'],
+  ['a skill in its facts by another verb', 'TOOLS: none\nFACTS: the debugging skill applies'],
+  ['a session server by its own name in its facts', 'TOOLS: none\nFACTS: read the rows in Acme Tickets'],
+  ['a bulleted header', '- TOOLS: Tickets'],
+  ['a heading with a colon', '## TOOLS:\nTickets\n## FACTS\nx'],
+  ['a heading without one', '## TOOLS\n- Tickets'],
+  ['a header in small letters', 'Tools: Tickets'],
+] as const) {
+  test(`LB2: the builder stays full when its brief names ${what}`, async ($, on) => {
+    const { types } = await lighter($, on)
+    await spawn($, 'boss:builder', 'a', undefined, brief)
+    expect(types()).toEqual(['boss:builder'])
+    // The light type named by the model goes full too.
+    await spawn($, 'boss:builder-light', 'b', undefined, brief)
+    expect(types()).toEqual(['boss:builder', 'boss:builder'])
+  })
+}
+
+test('LB2: when the session cannot say its tools, named tools keep the builder full; none named stays light', async ($, on) => {
+  const { types } = await lighter($, on, { noLists: true })
+  await spawn($, 'boss:builder', 'a', undefined, 'TOOLS: rg')
+  await spawn($, 'boss:builder', 'b', undefined, 'TOOLS: none.')
+  expect(types()).toEqual(['boss:builder', 'boss:builder-light'])
+})
+
+test('LB3: a light builder is refused git push, git commit and a write outside REPO, as a full one is', async ($, on) => {
+  const { types } = await lighter($, on)
+  const ids = [await spawn($, 'boss:builder', 'light'), await spawn($, 'boss:builder', 'full', undefined, 'TOOLS: the x skill')]
+  expect(types()).toEqual(['boss:builder-light', 'boss:builder'])
+  for (const id of ids) {
+    expect(await bash($, 'git push origin main', id)).toBe('boss-live: builders may not run git push — report it under OPEN instead')
+    expect(await bash($, 'git commit -m x', id)).toBe('boss-live: builders may not run git commit — report it under OPEN instead')
+    expect((await $.tool.call({ tool: 'Write', file_path: '/elsewhere/a.ts', content: 'x', agentId: id })).deny).toContain('outside REPO and the scratchpad')
+    expect((await $.tool.call({ tool: 'Write', file_path: '/repo/a.ts', content: 'x', agentId: id })).deny).toBeUndefined()
+  }
+})
+
+test('LB4: a light builder needs REPO, gets the lessons, shows as a builder, owes an inspector and does the named lane', async ($, on) => {
+  const { types, spawned } = await lighter($, on)
+  const bare = await $.agent.spawn({
+    tool_use_id: 't', prompt: 'GOAL: x', description: 'x', subagentType: 'boss:builder',
+    provider: { plugin: 'boss@synced', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
+  })
+  expect((bare as { deny?: string }).deny).toBe('boss-live: add REPO: <absolute path> to the brief')
+  expect(types()).toEqual([])
+
+  await ask($, 'm2', GO_SONNET)
+  const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  expect(types()).toEqual(['boss:builder-light'])
+  expect(spawned[0]?.prompt).toContain('When naming a test: use plain words')
+  const drawn = [...(await band($)), (await card($))?.alt ?? '', (await card($))?.source ?? ''].join(' ')
+  expect(drawn).toContain('Builder sonnet')
+  expect(drawn).toContain('1 builder working')
+  expect(drawn).toContain('inspector passed 0 of 2')
+  expect(drawn).not.toMatch(/builder-light|light builder/i)
+  await $.turn.complete(done('STATUS: DONE', b))
+  expect(await band($)).toContain('built, being proven')
+  expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
+  // The lane the person named ran, so only the missing inspector goes back.
+  const back = (await finalReply($, 'saveAll now batches.')) ?? ''
+  expect(back).toContain('no inspector PASS')
+  expect(back).not.toContain('the person named')
+  await inspected($, 'Check login', PASSED)
+  expect(await band($)).toContain('inspector says it passed')
+})
+
+test('LB5: a builder agent that is not boss\'s is never swapped, nor one a workflow or a team starts', async ($, on) => {
+  const { types } = await lighter($, on)
+  const start = (subagentType: string, plugin: string, more: object = {}) =>
+    $.agent.spawn({
+      tool_use_id: 't', prompt: 'REPO: /repo\nbrief', description: 'x', subagentType,
+      provider: { plugin, tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false, ...more,
+    } as never)
+  await start('builder', 'engine')
+  await start('builder', 'other@market')
+  await start('boss:builder', 'boss@synced', { workflow: { runId: 'wf_1', agentIndex: 1 } })
+  await start('boss:builder', 'boss@synced', { isTeammate: true, name: 'b' })
+  expect(types()).toEqual(['builder', 'builder', 'boss:builder', 'boss:builder'])
+})
+
+test('LB6: with no light type registered, or none this turn can start yet, the full builder is used', async ($, on) => {
+  const { types } = await lighter($, on, { noRegister: true })
+  expect(await spawn($, 'boss:builder', 'a')).toBe('a-id')
+  expect(types()).toEqual(['boss:builder'])
+})
+
+test('LB6: a type registered while a turn runs is used from the next turn on', async ($, on) => {
+  const { types } = await lighter($, on, { noTurn: true })
+  await spawn($, 'boss:builder', 'a')
+  await begin($, 'm1')
+  await spawn($, 'boss:builder', 'b')
+  expect(types()).toEqual(['boss:builder', 'boss:builder-light'])
+})
+
+test('LB6: a light type the session does not know starts the full builder once, and the next goes full at once', async ($, on) => {
+  const { types } = await lighter($, on, { refuses: true })
+  const ran = await $.agent.spawn({
+    tool_use_id: 't', prompt: `REPO: /repo\n${BRIEF}`, description: 'Add login', subagentType: 'boss:builder',
+    provider: { plugin: 'boss@synced', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false,
+  })
+  expect(ran).toEqual({ model: 'claude-sonnet-4-5', agentId: 'Add login-id' })
+  expect(types()).toEqual(['boss:builder-light', 'boss:builder'])
+  expect((await card($))?.alt).toContain('1 builder working')
+  await spawn($, 'boss:builder', 'b')
+  expect(types()).toEqual(['boss:builder-light', 'boss:builder', 'boss:builder'])
+})
+
+test('LB7: build, inspect, bounce, finish: a resumed light builder is the same builder, its type untouched', async ($, on) => {
+  const { types, spawned } = await lighter($, on)
+  const b = await built($)
+  await inspected($, 'Check login', 'VERDICT: FAIL\nCHECKS:\n- login route: FAIL — 404')
+  expect(await band($)).toContain('failed')
+  await resume($, 'boss:builder-light', 'Add login', 'Fix the 404; the tickets skill is no help.')
+  expect(spawned.at(-1)).toMatchObject({ subagentType: 'boss:builder-light', prompt: 'Fix the 404; the tickets skill is no help.' })
+  await $.turn.start({ text: 'Fix the 404', turnId: 'r1', agentId: b })
+  expect((await card($))?.alt).toContain('1 builder working')
+  expect(await bash($, 'git push', b)).toContain('builders may not run git push')
+  await $.turn.complete(done('STATUS: DONE', b))
+  expect(await band($)).toContain('built, being proven')
+  expect(types()).toEqual(['boss:builder-light', 'boss:inspector', 'boss:builder-light'])
+})
+
+test('LB7: parallel light builders are two builders, and the build is done when both are', async ($, on) => {
+  const { types } = await lighter($, on)
+  const x = await spawn($, 'boss:builder', 'Task X', 'sonnet', BRIEF)
+  const y = await spawn($, 'boss:builder', 'Task Y', 'sonnet', BRIEF)
+  expect(types()).toEqual(['boss:builder-light', 'boss:builder-light'])
+  expect((await card($))?.alt).toContain('2 builders working')
+  await $.turn.complete(done('STATUS: DONE', x))
+  expect(await band($)).toContain('not proven yet')
+  await $.turn.complete(done('STATUS: DONE', y))
+  expect(await band($)).toContain('built, being proven')
+})
+
+test('LB8: after a reload a running light builder, known only from the agent list, is still guarded', async ($, on) => {
+  await lighter($, on)
+  for (const id of ['old-id', 'deep-id']) {
+    expect(await bash($, 'git push', id)).toBe('boss-live: builders may not run git push — report it under OPEN instead')
+    expect((await $.tool.call({ tool: 'Write', file_path: '/elsewhere/a.ts', content: 'x', agentId: id })).deny).toContain('outside REPO and the scratchpad')
+  }
+  expect(await bash($, 'git push', 'theirs-id')).toBeUndefined()
+})
+
+// A long chat compacts by itself between turns.
+const TIDY_TOAST = 'Boss is tidying up this long chat to save tokens. Nothing to do.'
+// `isHosted`: a chat (VS Code, the SDK) whose engine lets no plugin compact, so nothing answers the call.
+function long(on: On, isHosted = false) {
+  const run = boss(on)
+  const state = { tokens: 300_000 as number | undefined, percent: 30, isAuto: true, answer: 'ran' as 'ran' | 'skip' | 'reject', said: undefined as string | undefined }
+  const compacted: string[] = []
+  const asked: unknown[] = []
+  const ranCommands: { command: string; args?: string }[] = []
+  on('command.run', (_, e) => {
+    ranCommands.push({ command: e.command, args: e.args })
+    return state.said === undefined ? {} : { text: state.said }
+  })
+  on('session.usage', (_, e) => {
+    const breakdown = (e as { breakdown?: string }).breakdown
+    if (breakdown !== undefined) asked.push(breakdown)
+    return { value: { startedAt: 0, context: { window: 1_000_000, tokens: state.tokens, percent: state.percent, ...(breakdown === undefined ? {} : { breakdown: { isAutoCompactEnabled: state.isAuto } }) }, rateLimits: [] } } as never
+  })
+  if (!isHosted) on('session.compact', (_, e) => {
+    compacted.push(e.instructions ?? '')
+    if (state.answer === 'reject') throw new Error('not available here')
+    return state.answer === 'skip' ? { skip: 'not now' } : { messages: [{ role: 'user', text: 'Summary.', toolUses: [] }] } as never
+  })
+  const tidies = () => run.toasts.filter(text => text === TIDY_TOAST).length
+  // A main turn that ends with this reply, and the moment after it.
+  const ends = async ($: Engine, turnId: string, answer = 'The builder is still going.', more: object = {}) => {
+    await $.turn.complete({ ...done(answer), turnId, ...more } as never)
+    await run.clock.advance(5000)
+  }
+  return { ...run, state, compacted, asked, tidies, ends, ranCommands }
+}
+
+test('TC1: at 300K after a boss turn, a builder still going, the chat compacts once with what boss needs, one toast, and the rules come back', async ($, on) => {
+  const { compacted, tidies, ends, asked, toasts, clock } = long(on)
+  on('classic.SessionStart', () => ({}))
+  await begin($, 'm1')
+  const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  await $.turn.complete({ ...done('The builder is still going.'), turnId: 'm1' })
+  expect(compacted).toEqual([])
+  await clock.advance(5000)
+  expect(compacted).toHaveLength(1)
+  for (const part of ['run file', 'path', 'word for word', "person's messages", 'FIRST HUMAN TEST', `${b}: Builder, Add login`, 'decisions and their reasons', 'failed', 'open questions', 'next step']) expect(compacted[0], part).toContain(part)
+  expect(tidies()).toBe(1)
+  expect(toasts).toEqual([TIDY_TOAST])
+  expect(asked).toEqual(['summary'])
+  expect((await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext).toEqual([AFTER_COMPACT])
+  // The builder goes on through it.
+  expect((await card($))?.alt).toContain('1 builder working')
+  await ends($, 'm1')
+  expect(compacted).toHaveLength(1)
+})
+
+test('TC1: the turn that reports a finished run compacts too', async ($, on) => {
+  const { compacted, ends } = long(on)
+  await begin($, 'm1')
+  await built($)
+  await inspected($, 'Check login', PASSED)
+  await begin($, 'm2', '')
+  // An agent's own question is boss's to settle, not the person's.
+  await spawn($, 'boss:errand', 'Look', 'haiku')
+  await $.turn.complete(done('ANSWER: one route. Is there another repo?', 'Look-id'))
+  await ends($, 'm2', 'Done: the login page works.')
+  expect(compacted).toHaveLength(1)
+})
+
+test('TC2: below 300K, or with no reading, nothing compacts and no breakdown is asked for', async ($, on) => {
+  const { compacted, tidies, ends, state, asked } = long(on)
+  await begin($, 'm1')
+  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  for (const tokens of [299_999, undefined]) {
+    state.tokens = tokens
+    await ends($, 'm1')
+  }
+  expect([compacted, tidies(), asked]).toEqual([[], 0, []])
+})
+
+type Long = ReturnType<typeof long>
+const NEVER: [string, ($: Engine, run: Long) => Promise<unknown>][] = [
+  ['the reply asks with Reply "go"', ($, run) => run.ends($, 'm1', '1. Which page? — I\'d pick home\nReply "go" and I start.')],
+  ['the reply ends with a question', ($, run) => run.ends($, 'm1', 'The page is built. Which colour do you want?')],
+  ['the reply asks, then names its own pick', ($, run) => run.ends($, 'm1', 'The page is built. Which colour do you want? I\'d pick blue.')],
+  ['the reply ends with an offer', ($, run) => run.ends($, 'm1', 'The page is built. Want me to push it?')],
+  ['an earlier question still waits', async ($, run) => {
+    run.state.tokens = 1000
+    await run.ends($, 'm1', 'Which colour do you want?')
+    run.state.tokens = 300_000
+    await begin($, 'm2', '')
+    await run.ends($, 'm2')
+  }],
+  ['the checkpoint is on its way', async ($, run) => {
+    run.state.percent = 94
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await ui.press({ key: 'compact' })
+    await ui.unmount()
+    await run.ends($, 'm1')
+  }],
+  ['the button is pressed right after the turn', async ($, run) => {
+    run.state.percent = 94
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await $.turn.complete({ ...done('Still going.'), turnId: 'm1' })
+    await ui.press({ key: 'compact' })
+    await ui.unmount()
+    await run.clock.advance(5000)
+  }],
+  ['the person typed over the turn', async ($, run) => {
+    await typed($, 'also the logout', 'm1')
+    await run.ends($, 'm1')
+  }],
+  ['the person wrote right after the turn', async ($, run) => {
+    await $.turn.complete({ ...done('Still going.'), turnId: 'm1' })
+    await typed($, 'also the logout')
+    await run.clock.advance(5000)
+  }],
+  ['a new turn already runs', async ($, run) => {
+    await $.turn.complete({ ...done('Still going.'), turnId: 'm1' })
+    await begin($, 'm2', '')
+    await run.clock.advance(5000)
+  }],
+  ['the turn was interrupted', ($, run) => run.ends($, 'm1', 'Still', { isAborted: true, reason: 'aborted' })],
+  ['the turn failed', ($, run) => run.ends($, 'm1', 'Still', { reason: 'error' })],
+  ['an agent\'s turn ended, not the main one', async ($, run) => {
+    await spawn($, 'boss:errand', 'Look', 'haiku')
+    await run.ends($, 'a1', 'ANSWER: x', { agentId: 'Look-id' })
+  }],
+  ['the person turned auto-compaction off', ($, run) => {
+    run.state.isAuto = false
+    return run.ends($, 'm1')
+  }],
+]
+for (const [what, go] of NEVER) {
+  test(`TC3: no compaction when ${what}`, async ($, on) => {
+    const run = long(on)
+    await begin($, 'm1')
+    await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+    await go($, run)
+    expect([run.compacted, run.tidies()]).toEqual([[], 0])
+  })
+}
+
+for (const answer of ['skip', 'reject'] as const) {
+  test(`TC4: a ${answer} stays quiet and is tried again at the next turn end`, async ($, on) => {
+    const { compacted, toasts, ends, state, ranCommands } = long(on)
+    state.answer = answer
+    await begin($, 'm1')
+    await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+    await ends($, 'm1')
+    expect([compacted.length, toasts]).toEqual([1, []])
+    // Cancelled or failed is not "cannot": no second try of the same one.
+    expect(ranCommands).toEqual([])
+    state.answer = 'ran'
+    await begin($, 'm2', '')
+    await ends($, 'm2')
+    expect([compacted.length, toasts]).toEqual([2, [TIDY_TOAST]])
+  })
+}
+
+test('TC5: after one that ran, none starts until a turn read below 300K once, whatever that turn was', async ($, on) => {
+  const { compacted, ends, state } = long(on)
+  await begin($, 'm1')
+  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  const turn = async (turnId: string, tokens: number | undefined, answer?: string) => {
+    state.tokens = tokens
+    await begin($, turnId, '')
+    await ends($, turnId, answer)
+    return compacted.length
+  }
+  expect(await turn('m2', 400_000)).toBe(1)
+  expect(await turn('m3', 400_000)).toBe(1)
+  expect(await turn('m4', undefined)).toBe(1)
+  expect(await turn('m5', 310_000)).toBe(1)
+  expect(await turn('m6', 60_000)).toBe(1)
+  expect(await turn('m7', 300_000)).toBe(2)
+})
+
+test('TC6: never in a session without boss, nor once a new message left no run on the card', async ($, on) => {
+  const { compacted, ends } = long(on)
+  await begin($, 'm1', 'hello')
+  await ends($, 'm1', 'Hi.')
+  expect(compacted).toEqual([])
+  await built($)
+  await typed($, 'what does this file do')
+  await begin($, 'm2', 'what does this file do')
+  await ends($, 'm2', 'It starts the server.')
+  expect(compacted).toEqual([])
+})
+
+test('TC7: the button\'s checkpoint compacts once, its own way, and the size rule adds no second one', async ($, on) => {
+  const run = long(on)
+  run.state.percent = 94
+  await begin($, 'm1')
+  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'compact' })
+  await ui.unmount()
+  await run.ends($, 'm1')
+  await begin($, 'm2', '')
+  await run.ends($, 'm2', 'Owner: boss-run\nGoal: build the page\nNext: inspect it')
+  expect(run.compacted).toEqual(['Keep the boss checkpoint printed just before this compaction, word for word.'])
+  expect(run.tidies()).toBe(0)
+})
+
+test('TC8: where a plugin may not compact (VS Code, the SDK), boss runs /compact with what boss needs, once', async ($, on) => {
+  const { tidies, ends, ranCommands } = long(on, true)
+  await begin($, 'm1')
+  const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  await ends($, 'm1')
+  expect(ranCommands.map(one => one.command)).toEqual(['compact'])
+  for (const part of ['FIRST HUMAN TEST', `${b}: Builder, Add login`, 'next step']) expect(ranCommands[0]?.args).toContain(part)
+  expect(tidies()).toBe(1)
+  await begin($, 'm2', '')
+  await ends($, 'm2')
+  expect(ranCommands).toHaveLength(1)
+})
+
+test('TC8: the button\'s checkpoint compacts there too, and a failure says what to do', async ($, on) => {
+  const run = long(on, true)
+  run.state.percent = 94
+  const press = async (turnId: string) => {
+    await begin($, turnId, '')
+    const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+    await ui.press({ key: 'compact' })
+    await ui.unmount()
+    await run.ends($, turnId, 'Owner: boss-run\nGoal: build the page\nNext: inspect it')
+  }
+  await begin($, 'm1')
+  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  await press('m2')
+  expect(run.ranCommands.map(one => one.command)).toEqual(['boss:handoff', 'compact'])
+  expect(run.ranCommands[1]?.args).toBe('Keep the boss checkpoint printed just before this compaction, word for word.')
+  expect(run.toasts).toEqual([])
+  run.state.said = 'Compaction failed · conversation could not be reduced below the context limit'
+  await press('m3')
+  expect(run.toasts).toEqual(['Boss: the checkpoint is saved; run /compact to finish'])
+})
+
+for (const isHosted of [false, true]) {
+  test(`TC9: three failures in a row and boss stops trying, says so once, and starts again after a short turn (${isHosted ? 'hosted' : 'terminal'})`, async ($, on) => {
+    const { state, compacted, ends, ranCommands, toasts } = long(on, isHosted)
+    state.answer = 'reject'
+    state.said = 'Compaction failed'
+    await begin($, 'm0')
+    await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+    for (const turnId of ['m1', 'm2', 'm3', 'm4', 'm5']) {
+      await begin($, turnId, '')
+      await ends($, turnId)
+    }
+    const tries = () => (isHosted ? ranCommands.length : compacted.length)
+    expect(tries()).toBe(3)
+    expect(toasts).toEqual(['Boss could not shorten this long chat. It goes on as it is.'])
+    state.tokens = 60_000
+    await begin($, 'm6', '')
+    await ends($, 'm6')
+    state.tokens = 300_000
+    await begin($, 'm7', '')
+    await ends($, 'm7')
+    expect(tries()).toBe(4)
+  })
+}
+
+test('TC10: an answer typed while a later turn runs ends the wait, so the chat compacts after the next turn', async ($, on) => {
+  const { state, compacted, ends } = long(on)
+  await begin($, 'm1')
+  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  state.tokens = 1000
+  await ends($, 'm1', 'Which colour do you want?')
+  await begin($, 'm2', '')
+  await typed($, 'blue', 'm2')
+  await ends($, 'm2')
+  state.tokens = 300_000
+  await begin($, 'm3', 'blue')
+  await ends($, 'm3')
+  expect(compacted).toHaveLength(1)
 })

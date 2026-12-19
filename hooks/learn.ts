@@ -53,6 +53,12 @@ export const SHIP_UNREAD = (builds: number, parts: number) =>
 export const SHIPPED_UNREAD =
   'Boss: work no reader read in full went out and this reply does not say so. Say `not read before the push`.'
 
+// A long chat compacts by itself: what the summary must keep, and what the person sees.
+export const TIDY_KEEP = (agents: string[]) =>
+  `Keep word for word: the boss run file's full path, the person's messages for the open task, and the contract with its FIRST HUMAN TEST. Keep too: each running agent's id with what it does${agents.length === 0 ? '' : ` (${agents.join('; ')})`}, decisions and their reasons, approaches that failed, open questions, and the next step.`
+export const TIDY_TOAST = 'Boss is tidying up this long chat to save tokens. Nothing to do.'
+export const TIDY_FAILED = 'Boss could not shorten this long chat. It goes on as it is.'
+
 // The global CLAUDE.md and this project's auto-memory folder.
 export type Places = { claudeMd: string; memory: string }
 

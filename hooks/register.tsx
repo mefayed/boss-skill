@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Hook, Register } from 'claude-code'
+import type { AgentSpawnResult, EngineInterface, Hook, Register } from 'claude-code'
 
 import type { BossLaneState, BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLiveState } from '../types'
-import { outsideRun, readContract, readInspection, readQuestions, readStatus, short } from './boss-text'
+import { LIGHT_TOOLS, namesMore, outsideRun, readContract, readInspection, readQuestions, readStatus, readTools, sendsOut, short } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
 import { bashRule, clean, inRoots, inScratch, scratchRoot, shipsOf, within, type Roots } from './guard'
-import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, OPEN_NUDGE, PUSH_UNREAD, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, SHIP_UNREAD, SHIPPED_UNREAD, withLessons, withoutCode } from './learn'
+import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, OPEN_NUDGE, PUSH_UNREAD, REWRITE, overBudget, places, recall, repoLines, replyProblem, resultText, SHIP_UNREAD, SHIPPED_UNREAD, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -178,6 +178,8 @@ const HOLD_MS = 1500
 let seq = 0
 let mainTurnSeq = 0
 let personSeq = 0
+// When a reply last asked the person something; they answered once personSeq passes it.
+let askSeq = 0
 // The main loop's turn as its start and end report it; null after a reload, when the band's isWorking stands in.
 // `at`: when it started; `hasCall`: it made a tool call in a boss session (the working line waits for one).
 let mainTurn: { id: string; running: boolean; at: number; hasCall: boolean } | null = null
@@ -293,6 +295,12 @@ let lastCard: { sig: string; source: string; alt: string } | null = null
 // cheaper once per run.
 // Turns left to wait for the checkpoint; 0 means no compaction is waiting.
 let compactAfterHandoff = 0
+// The size at which boss compacts the main chat itself, and whether it did since a turn last read below it.
+// shortcut: a reload forgets it, so one more may run; move it into $.state if that matters.
+const TIDY_AT = 300_000
+let isTidied = false
+// Tries that failed in a row: after three boss leaves the chat as it is, as Claude Code's own compaction does.
+let tidyFails = 0
 // The stage the card last drew and when it began, to time what arrives with it.
 let stage: { mood: string; at: number } | null = null
 let cheaperForRun: number | null = null
@@ -330,8 +338,10 @@ const TONE: Record<string, string> = {
 
 type $ = EngineInterface
 
+// A light builder is its full one in every way but the tools and listings it starts with.
+const LIGHT = /^(boss:builder(?:-deep)?)-light$/
 function laneOf(type: string): BossLiveLane | undefined {
-  const name = type.replace(/^boss:/, '')
+  const name = type.replace(LIGHT, '$1').replace(/^boss:/, '')
   return name in LANES ? (name as BossLiveLane) : undefined
 }
 
@@ -365,6 +375,32 @@ const onLane = (lane: string, model: string) => model === lane || (lane === 'hai
 async function credit($: $, lane: BossLiveLane, model: string) {
   if (!sends(lane)) return
   await update($, taskLane, n => ({ ...n, dispatched: true, sent: n.lane !== null && onLane(n.lane, model) ? n.sent + 1 : n.sent }))
+}
+
+// Registers a builder's light type from its own agent file; undefined when this Claude Code cannot.
+async function registerLight($: $, lane: 'builder' | 'builder-deep'): Promise<string | undefined> {
+  try {
+    const [, head = '', prompt = ''] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(await $.fs.read(`${$.plugin.root}/agents/${lane}.md`)) ?? []
+    if (prompt.trim() === '') return undefined
+    const effort = /^effort:\s*(\S+)/m.exec(head)?.[1]
+    const description = `Boss starts this one itself; dispatch ${lane} instead.`
+    const spec = { description, prompt: prompt.trim(), tools: LIGHT_TOOLS, ...(effort === undefined ? {} : { effort }) }
+    return (lane === 'builder' ? await $.agent.register({ name: 'builder-light', ...spec }) : await $.agent.register({ name: 'builder-deep-light', ...spec })).agent
+  } catch {
+    return undefined
+  }
+}
+
+// Whether a builder needs every connector and skill: its brief names one, or the session cannot say.
+async function needsFull($: $, brief: string): Promise<boolean> {
+  const tools = readTools(brief)
+  try {
+    const commands = await $.command.list()
+    const listed = await $.tool.list()
+    return sendsOut(brief, listed, commands) || (tools !== '' && namesMore(tools, listed, commands))
+  } catch {
+    return tools !== '' || sendsOut(brief, [], [])
+  }
 }
 
 // A reply that asks the person: numbered questions, the Reply "go" line, or a last sentence that asks and is no offer.
@@ -722,8 +758,49 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
   if (day !== null) await addToDay($, now, day).catch(() => undefined)
 }
 
-// A background command joins only a boss run still on the card: running, or finished and not yet replaced by a new ask.
-async function commandJoins($: $): Promise<boolean> {
+// Compacts between turns; false when it was skipped or failed.
+async function compactChat($: $, instructions?: string): Promise<boolean> {
+  try {
+    return (await $.session.compact({ instructions })).skip === undefined
+  } catch (error) {
+    // A hosted chat (VS Code, the SDK) has it only as the command. Any other refusal (cancelled, failed, a turn runs) stands.
+    if (!/not available in a headless|no implementation/i.test(String(error))) return false
+    const { text = '' } = await $.command.run({ command: 'compact', args: instructions ?? '' })
+    return text === '' || /^\s*compacted\b/i.test(text)
+  }
+}
+// For the button: one that did not run says what to do.
+async function compactOr($: $, toast: string, instructions?: string) {
+  if (!(await compactChat($, instructions).catch(() => false))) $.ui.toast(toast)
+}
+// Whether the main chat may compact now: its turn over, a boss run on the card, and nothing asked, typed or pending.
+async function mayTidy($: $, turnId: string): Promise<boolean> {
+  const isQuiet = mainTurn?.id === turnId && !mainTurn.running && !typedOver.has(turnId) && personSeq <= mainTurnSeq && askSeq <= personSeq
+  return isQuiet && compactAfterHandoff === 0 && asking.size === 0 && !(await read($, live)).isWaiting && (await isRunOnCard($))
+}
+// Compacts a long main chat between turns. A refusal or skip is quiet, and the next turn end tries again.
+async function tidy($: $, turnId: string) {
+  const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
+  if (breakdown?.isAutoCompactEnabled !== true || isTidied || !(await mayTidy($, turnId))) return
+  const agents = Object.entries((await read($, live)).jobs).map(([id, job]) => `${id}: ${ROLE[job.lane] ?? job.lane}, ${job.description}`)
+  isTidied = true
+  let isTold = false
+  const tell = () => {
+    if (!isTold) $.ui.toast(TIDY_TOAST)
+    isTold = true
+  }
+  // A refusal comes at once: the toast waits half a second for it.
+  const soon = $.clock.after(500, tell)
+  const hasRun = await compactChat($, TIDY_KEEP(agents)).catch(() => false)
+  soon.cancel()
+  tidyFails = hasRun ? 0 : tidyFails + 1
+  if (hasRun) tell()
+  else if (tidyFails < 3) isTidied = false
+  else $.ui.toast(TIDY_FAILED)
+}
+
+// A boss run still on the card: running, or finished and not yet replaced by a new ask. A background command joins only one.
+async function isRunOnCard($: $): Promise<boolean> {
   const s = await read($, live)
   return (await read($, learn)).isBoss && (s.run !== null || s.finished !== null)
 }
@@ -943,7 +1020,7 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     }
   } else if (isTask) {
     await endJob($, e.tool_use_id)
-  } else if (e.agentId === undefined && typeof taskId === 'string' && ran.deny === undefined && !isCodexWaiter && (await commandJoins($))) {
+  } else if (e.agentId === undefined && typeof taskId === 'string' && ran.deny === undefined && !isCodexWaiter && (await isRunOnCard($))) {
     // Any other command boss sent to the background in a run: on the card, in fixed words, until it ends.
     // A Codex waiter is not one: its job is on the card already.
     await addJob($, `bg:${taskId}`, { lane: 'command', phase: 'working', model: 'shell', description: 'Background command', startedAt: await $.clock.now() })
@@ -1019,6 +1096,9 @@ export const register: Register = on => {
   let owesShipWord = false
   // The live-write reminder goes beside one main-session call a turn.
   let isWriteToldThisTurn = false
+  // The light types registered, and those the running turn can start: a type is known from the next turn on.
+  const registered = new Map<BossLiveLane, string>()
+  let startable = new Map<BossLiveLane, string>()
   on('session.start', async ($, e, next) => {
     // A builder that ended before this load (a reload or a resumed session) is history, never owed.
     for (const [id, a] of Object.entries((await read($, live)).agents)) {
@@ -1033,6 +1113,10 @@ export const register: Register = on => {
       // Typed while boss works, it runs at once instead of waiting for the turn to end.
       immediate: true,
     })
+    for (const lane of ['builder', 'builder-deep'] as const) {
+      const type = await registerLight($, lane)
+      if (type !== undefined) registered.set(lane, type)
+    }
     if ((await $.store.get('isHidden').catch(() => undefined)) === true) await setHidden($, true)
     // A reload forgets the timers: a Codex job still on the card gets its 45-minute limit again,
     // a background outside model its 10 minutes.
@@ -1090,7 +1174,23 @@ export const register: Register = on => {
     const parts = lists.flat()
     // The owner's lessons, read from disk at each dispatch, so one learned mid-run reaches the next agent.
     const prompt = lane === undefined ? e.prompt : withLessons(e.prompt, await recall($, lane))
-    const ran = await next(prompt === e.prompt ? e : { ...e, prompt })
+    // Boss's own builder starts light unless its brief names a connector or skill. A workflow's or a team's keeps its type.
+    // A provider is named with its source: `boss@synced`.
+    const isOurs = lane !== undefined && isBuilder(lane) && e.provider.plugin.split('@')[0] === $.plugin.name && !e.fork && e.workflow === undefined && e.isTeammate === undefined
+    const full = { ...e, prompt, subagentType: e.subagentType.replace(LIGHT, '$1') }
+    const light = isOurs && !(await needsFull($, prompt)) ? startable.get(lane) : undefined
+    const isUnknown = (why: string) => /names no agent|agent type .* not found/i.test(why)
+    const refused = (error: unknown): AgentSpawnResult => {
+      if (isUnknown(String(error))) return { deny: String(error) }
+      throw error
+    }
+    let ran = light === undefined ? await next(full) : await next({ ...full, subagentType: light }).catch(refused)
+    if (light !== undefined && lane !== undefined && ran.deny !== undefined && isUnknown(ran.deny)) {
+      // Not known to this session: full now, and for every later builder.
+      registered.delete(lane)
+      startable.delete(lane)
+      ran = await next(full)
+    }
     if (lane !== undefined && ran.agentId !== undefined) {
       // A boss agent makes this a boss session; a builder or errand on the named model does the lane's work.
       await update($, learn, s => (s.isBoss ? s : { ...s, isBoss: true }))
@@ -1142,6 +1242,7 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       mainTurnSeq = ++seq
+      startable = new Map(registered)
       mainTurn = { id: e.turnId, running: true, at: await $.clock.now(), hasCall: false }
       // A turn with words of its own starts the reply checks over; a continuation does not.
       if (e.text !== '') {
@@ -1168,6 +1269,7 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
+    const isCheckpointDue = compactAfterHandoff > 0
     // Compact only after the reply that holds the checkpoint (its Goal: and Next: lines).
     const isCheckpoint = /^\s*Goal:/m.test(e.answer) && /^\s*Next:/m.test(e.answer)
     if (e.agentId === undefined && compactAfterHandoff > 0 && !isCheckpoint) {
@@ -1178,9 +1280,7 @@ export const register: Register = on => {
       compactAfterHandoff = 0
       // Compaction waits for the turn to end; the checkpoint is now in the chat.
       $.clock.after(1500, () => {
-        $.session.compact({ instructions: 'Keep the boss checkpoint printed just before this compaction, word for word.' }).catch(() => {
-          $.ui.toast('Boss: the checkpoint is saved; run /compact to finish')
-        })
+        void compactOr($, 'Boss: the checkpoint is saved; run /compact to finish', 'Keep the boss checkpoint printed just before this compaction, word for word.')
       })
     }
     if (e.agentId !== undefined) {
@@ -1209,6 +1309,20 @@ export const register: Register = on => {
       // A message typed over this turn is already on its way: no toast to chase it.
       if (isNew && !typedOver.has(e.turnId)) $.ui.toast('Boss needs your answer')
     }
+    if (e.agentId === undefined && (await read($, learn)).isBoss) {
+      // A question anywhere in the last paragraph counts: "Which colour? I'd pick blue."
+      const isAsk = asksPerson(e.answer) || /\?(?=[\s"')*_]|$)/.test(withoutCode(e.answer).trim().split(/\n\s*\n/).pop() ?? '')
+      // Answered already when the person wrote over this turn.
+      if (isAsk && !typedOver.has(e.turnId) && personSeq <= mainTurnSeq) askSeq = ++seq
+      const tokens = (await $.session.usage().catch(() => null))?.context.tokens
+      if (tokens !== undefined && tokens < TIDY_AT) {
+        isTidied = false
+        tidyFails = 0
+      } else if (tokens !== undefined && !isTidied && !isCheckpointDue && e.reason === 'answer' && (await mayTidy($, e.turnId))) {
+        // Compaction waits for the turn to end.
+        $.clock.after(1500, () => void tidy($, e.turnId).catch(() => undefined))
+      }
+    }
 
     return next(e)
   })
@@ -1231,6 +1345,7 @@ export const register: Register = on => {
     // Typed over a running turn: it answers a wait but starts no new ask.
     if (e.turnId !== undefined) {
       typedOver.set(e.turnId, e.text)
+      askSeq = 0
       await update($, live, s => ({ ...s, isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
       return next(e)
     }
@@ -1646,7 +1761,7 @@ export const register: Register = on => {
       $.command.run({ command: 'boss:handoff' }).catch(() => {
         // No boss handoff command here: compact straight away.
         compactAfterHandoff = 0
-        $.session.compact().catch(() => $.ui.toast('Boss: run /compact to free context'))
+        void compactOr($, 'Boss: run /compact to free context')
       })
     }
     const goCheaper = async () => {

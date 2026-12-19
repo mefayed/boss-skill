@@ -20,6 +20,13 @@ export function short(text: string, max = 60): string {
   return one.length > max ? `${one.slice(0, max - 1).trimEnd()}…` : one
 }
 
+// A header line's own text, then the lines up to the next header.
+function blockAt(lines: string[], at: number): string[] {
+  const rest = lines.slice(at + 1)
+  const end = rest.findIndex(line => HEADER.test(line))
+  return [lines[at]?.replace(HEADER, '') ?? '', ...(end < 0 ? rest : rest.slice(0, end))]
+}
+
 // The brief's CONTRACT block: its FIRST HUMAN TEST and one label per check.
 export function readContract(brief: string): { test: string | null; checks: string[] } {
   const lines = brief.split('\n')
@@ -27,17 +34,55 @@ export function readContract(brief: string): { test: string | null; checks: stri
   const test = TEST.exec(brief)?.[1] ?? null
   if (at < 0) return { test: test === null ? null : plain(test), checks: [] }
 
-  const block = [lines[at]?.replace(/^\s*CONTRACT\b[^:\n]{0,80}:/, '') ?? '']
-  for (const line of lines.slice(at + 1)) {
-    if (HEADER.test(line)) break
-    block.push(line)
-  }
-  const checks = block
+  const checks = blockAt(lines, at)
     .map(line => line.replace(BULLET, '').trim())
     .filter(line => line !== '' && !TEST.test(line) && !/^none\b/i.test(line))
     .map(line => short(line))
 
   return { test: test === null ? null : plain(test), checks }
+}
+
+// What the brief's TOOLS lines name, whatever their dress (bold, bullet, heading, small letters); '' when absent or `none`.
+export function readTools(brief: string): string {
+  const lines = brief.replace(/\*\*/g, '').split('\n').map(line => line.replace(/^\s*(?:[-*•]\s+|#{1,6}\s+)?tools\b(?:[^:\n]{0,80}:|\s*$)/i, 'TOOLS:'))
+  const named = lines.flatMap((line, at) => (line.startsWith('TOOLS:') ? blockAt(lines, at) : [])).join('\n').trim()
+  return /^none\W*$/i.test(named) ? '' : named
+}
+
+// Whether any line of the brief sends the builder to a connector or a skill, by that word or by its own name.
+// A server counts here by its whole name, capitalised ("Google Calendar"): a bare "calendar" may be the app's own word.
+export function sendsOut(brief: string, listed: { name: string }[], commands: { name: string }[]): boolean {
+  if (/mcp__|\b(?:mcps?|connectors?|skills?)\b/i.test(brief)) return true
+  if (commands.some(({ name }) => name.includes(':') && brief.includes(name))) return true
+  const servers = new Set(listed.filter(({ name }) => name.startsWith('mcp__')).map(({ name }) => (name.split('__')[1] ?? '').replace(/^(?:claude_ai_|plugin_[^_]+_)/, '')))
+  return [...servers].some(server => {
+    const [first = '', ...rest] = server.split(/[\s_-]+/).filter(word => /^\w+$/.test(word))
+    const any = (word: string) => word.replace(/[a-z]/gi, letter => `[${letter.toLowerCase()}${letter.toUpperCase()}]`)
+    return first !== '' && new RegExp(`(?<![\\w-])${[first.slice(0, 1).toUpperCase() + any(first.slice(1)), ...rest.map(any)].join('[\\s_-]+')}(?![\\w-])`).test(brief)
+  })
+}
+
+// All a light builder may call; any other tool its brief names needs the full one.
+export const LIGHT_TOOLS = ['Read', 'Write', 'Edit', 'NotebookEdit', 'Glob', 'Grep', 'Bash', 'WebFetch', 'WebSearch']
+// Whether a brief's TOOLS name a connector, skill, plugin or tool of this session. Unsure is yes.
+export function namesMore(tools: string, listed: { name: string }[], commands: { name: string; source: string }[]): boolean {
+  if (/\b(?:mcps?|connectors?|skills?|plugins?|browsers?|chrome)\b/i.test(tools)) return true
+  const spell = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[\s_-]+/g, '[\\s_-]+')
+  const has = (name: string, flags = 'i') => new RegExp(`(?<![\\w-])${spell(name)}(?![\\w-])`, flags).test(tools)
+  // A plain word (`run`, `diff`) counts only where it opens an item: `/run`, "use tidy", never "npm run" or "git diff".
+  const opens = (name: string) => new RegExp(`(?:^|[,;\\n(])[\\s\`*•-]*(?:(?:and|or|use|prefer|load|the)\\s+)*/?${spell(name)}(?![\\w-])`, 'i').test(tools)
+  return (
+    listed.some(({ name }) => {
+      if (!name.startsWith('mcp__')) return !LIGHT_TOOLS.includes(name) && has(name, '')
+      // `claude_ai_Acme_Tickets` is also written "Tickets", `plugin_kit_web-driver` "web-driver".
+      const server = name.split('__')[1] ?? ''
+      return [server, ...server.split('_').filter(part => part.length > 3 && !/^(?:claude|plugin)$/.test(part))].some(one => has(one))
+    }) ||
+    commands.some(({ name, source }) => {
+      const last = name.split(':').pop() ?? name
+      return (source !== 'builtin' && has(name)) || (last.includes('-') ? has(last) : opens(last))
+    })
+  )
 }
 
 // An inspector's reply: phase 1 holds only its FIRST HUMAN TEST, phase 2 adds
