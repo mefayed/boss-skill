@@ -5951,7 +5951,8 @@ const OWN_BACK = (files: number, lines: number) =>
   `Boss: your own change (${files} files, ${lines} changed lines) is past the inline limit, has no inspector PASS since its last edit, and this reply does not say so. Send the inspector (inspect.md), or say in plain words: \`Not tried the way you'd use it, because <reason>. What I ran instead: <check> → <result>\`.`
 const SHIP_ASK =
   'boss-live: this question offers to ship a change no inspector has passed. Send the inspector first (inspect.md), or say `built, not tried` and why in the question. The same question sent again goes through.'
-const TRIAGE_DUE = 'Boss: first edit of this task. If you have not printed its `triage:` line yet, print it now (`triage: dispatch`, `triage: inline` or `triage: errand`).'
+const TRIAGE_DUE =
+  'Boss: no `triage:` line found in your reply text for this task. One in your thinking does not count: the person never sees it. Write it now as plain reply text, before your next call: `triage: dispatch`, `triage: inline` or `triage: errand`. For a build, add the `adding:` line.'
 const WORKTREE = '/private/tmp/claude-501/s/wt'
 const HEREDOC = (file = 'a.ts') => `cd ${WORKTREE}; python3 - <<'E'\np='src/${file}'\nopen(p,'w').write(s)\nE`
 function owning(on: On, tool: Parameters<typeof session>[1] = () => ({ result: {} })) {
@@ -6268,6 +6269,34 @@ test('OW10: the first own edit of a task asks for the triage line once, unless i
   await bossAsk($, 'm2', '/boss fix the footer')
   run.rows.push({ text: 'On it.\n**triage: inline** — no Always-dispatch area; 1 file' })
   expect(await told()).toEqual([undefined, 0])
+})
+
+test('OW10: the first agent of a task asks for the triage line once, unless it is printed, and is never refused', async ($, on) => {
+  const run = owning(on, e => (e.tool === 'Agent' && (e as { description?: string }).description === 'refused' ? { result: {}, isError: true } : { result: {} }))
+  const due = (ran: { deny?: string; context?: readonly string[] }) => [ran.deny, (ran.context ?? []).filter(line => line === TRIAGE_DUE).length]
+  const sent = async (description = 'Add login', agentId?: string) => due(await $.tool.call({ tool: 'Agent', description, prompt: 'REPO: /repo', subagent_type: 'boss:builder', agentId } as never))
+  const edited = async () => due(await $.tool.call({ tool: 'Bash', command: HEREDOC() } as never))
+  Object.assign(run.tree, { files: 1, lines: 5, changed: true })
+  await bossAsk($)
+  // A spawn that failed and an agent's own agent are not the main session's first agent.
+  expect(await sent('refused')).toEqual([undefined, 0])
+  expect(await sent('Add login', 'b1')).toEqual([undefined, 0])
+  expect(await sent()).toEqual([undefined, 1])
+  // Once per task, whichever comes first: not at the next agent, not at the edit after it.
+  expect(await sent()).toEqual([undefined, 0])
+  expect(await edited()).toEqual([undefined, 0])
+  await bossAsk($, 'm2', '/boss fix the footer')
+  expect(await edited()).toEqual([undefined, 1])
+  expect(await sent()).toEqual([undefined, 0])
+  await bossAsk($, 'm3', '/boss fix the header')
+  run.rows.push({ text: 'triage: dispatch — touches login' })
+  expect(await sent()).toEqual([undefined, 0])
+})
+
+test('OW10: an agent sent in a session that never ran boss is not asked for a triage line', async ($, on) => {
+  owning(on)
+  await begin($, 'm1', 'add login')
+  expect(((await $.tool.call({ tool: 'Agent', description: 'Add login', prompt: 'x', subagent_type: 'general-purpose' } as never)).context ?? [])).toEqual([])
 })
 
 // --- The same, at the edges. ---

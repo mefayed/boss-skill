@@ -40,8 +40,9 @@ export const OWN_BACK = (files: number, lines: number) =>
   `Boss: your own change (${filesText(files)}, ${lines} changed lines) is past the inline limit, has no inspector PASS since its last edit, and this reply does not say so. Send the inspector (inspect.md), or say in plain words: \`Not tried the way you'd use it, because <reason>. What I ran instead: <check> → <result>\`.`
 export const SHIP_ASK =
   'boss-live: this question offers to ship a change no inspector has passed. Send the inspector first (inspect.md), or say `built, not tried` and why in the question. The same question sent again goes through.'
+// Beside a task's first edit or agent when the chat shows no triage line: the model tends to write it in its thinking.
 export const TRIAGE_DUE =
-  'Boss: first edit of this task. If you have not printed its `triage:` line yet, print it now (`triage: dispatch`, `triage: inline` or `triage: errand`).'
+  'Boss: no `triage:` line found in your reply text for this task. One in your thinking does not count: the person never sees it. Write it now as plain reply text, before your next call: `triage: dispatch`, `triage: inline` or `triage: errand`. For a build, add the `adding:` line.'
 export const NEED_REPO = 'boss-live: add REPO: <absolute path> to the brief'
 export const INSPECTOR_BRIEF =
   "boss-live: inspector brief needs REPO: <absolute path> and ASK: (the person's messages, verbatim, from the run file), plus SCRATCH: and the READ-ONLY line, nothing else; CONTRACT, BASELINE and REQUIRED go in the second message (inspect.md)"

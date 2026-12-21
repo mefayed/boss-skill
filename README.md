@@ -49,7 +49,7 @@ Chosen for you: one shared password, not user accounts. Say "use accounts" to ch
 I didn't check the login page in a browser because playwright-cli isn't installed.
 ```
 
-- `triage:` says whether boss did the work in your chat or sent it to a builder, and why. It comes before any edit, and boss's hooks hold the first edit back until it does.
+- `triage:` says whether boss did the work in your chat or sent it to a builder, and why. It comes before any edit. If it is missing at boss's first edit or agent, the hooks remind boss once to print it; they never hold the edit back.
 - `adding:` names the steps boss added on its own, each one something your ask could fail without. A build always has one, `adding: nothing beyond what you asked` when there are none. A new rule your users would notice, like a limit, is asked first.
 - The report is written for someone who isn't an expert: what changed, how to try it, what boss added and chose for you, and what it didn't check. If something ordinary, like a restart, would undo the result, that comes first and the result is called partial. Lanes and git details stay in boss's run file.
 - `caught:` appears only when a check found a real bug before you saw the result. A clean run has no such line.

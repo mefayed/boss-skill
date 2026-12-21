@@ -2077,9 +2077,14 @@ export const register: Register = on => {
         await after(true)
         throw error
       }
-      const told = await after(ran.deny !== undefined)
-      if (told.length > 0 && ran.deny === undefined) ran = { ...ran, context: [...(ran.context ?? []), ...told] }
+      const told: string[] = await after(ran.deny !== undefined)
       const isDone = ran.deny === undefined && ran.isError !== true
+      // A task's first agent owes the triage line as its first edit does: asked once, whichever comes first.
+      if (isDone && e.agentId === undefined && e.tool === 'Agent' && !ownWork.isTriaged && (await read($, learn)).isBoss) {
+        ownWork.isTriaged = true
+        if (!(await hasTriage($, ownWork.ask))) told.push(TRIAGE_DUE)
+      }
+      if (told.length > 0 && ran.deny === undefined) ran = { ...ran, context: [...(ran.context ?? []), ...told] }
       if (isDone && going.length > 0) {
         if (going.some(one => one.isUnread)) owesShipWord = true
         const now = await $.clock.now()
