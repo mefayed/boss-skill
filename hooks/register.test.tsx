@@ -5429,7 +5429,7 @@ test('TC5: after one that ran, none starts until a turn read below 300K once, wh
   expect(await turn('m7', 300_000)).toBe(2)
 })
 
-test('TC6: never in a session without boss, nor once a new message left no run on the card', async ($, on) => {
+test('TC6: never in a session without boss; with boss used, also once a new message left no run on the card', async ($, on) => {
   const { compacted, ends } = long(on)
   await begin($, 'm1', 'hello')
   await ends($, 'm1', 'Hi.')
@@ -5438,7 +5438,7 @@ test('TC6: never in a session without boss, nor once a new message left no run o
   await typed($, 'what does this file do')
   await begin($, 'm2', 'what does this file do')
   await ends($, 'm2', 'It starts the server.')
-  expect(compacted).toEqual([])
+  expect(compacted).toHaveLength(1)
 })
 
 test('TC7: the button\'s checkpoint compacts once, its own way, and the size rule adds no second one', async ($, on) => {
@@ -5683,6 +5683,276 @@ for (const isHosted of [false, true]) {
     expect(await turn('m6', [900_000, 160_000, 415_466])).toBe(4)
   })
 }
+
+// Boss used in a chat with no run on its card: the run ended and a new message cleared it, or no helper ever ran.
+async function noRun($: Engine, on: On, isHosted: boolean, { isUsed = true, tool = undefined as Parameters<typeof session>[1] } = {}) {
+  const run = long(on, isHosted, tool)
+  run.state.isSaving = false
+  on('classic.SessionStart', () => ({}))
+  on('tool.list', () => ({ value: [] }))
+  if (isUsed) await $.tool.call({ tool: 'Skill', skill: 'boss:boss' })
+  // The person's message, then a turn with no helper that reads these sizes: what boss was told as it ends.
+  const asks = async (turnId: string, text: string, sizes: number[], more: object = {}) => {
+    await typed($, text)
+    await begin($, turnId, text)
+    await run.reads($, turnId, sizes)
+    return (await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'It starts the server.', ...more } as never)).block
+  }
+  const after = async () => ((await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext ?? []).join('\n')
+  return { ...run, asks, after, tries: () => (isHosted ? run.ranCommands.length : run.compacted.length) }
+}
+for (const isHosted of [false, true]) {
+  const where = isHosted ? 'hosted' : 'terminal'
+
+  test(`TC14: a finished run compacted once; a later long job with no helper saves its notes and compacts again (${where})`, async ($, on) => {
+    const { append, save, ends, asks, after, tries, tidies } = await noRun($, on, isHosted)
+    append('GOAL: add login\nDONE: inspected, passed')
+    await begin($, 'm1')
+    await spawn($, 'boss:errand', 'Look', 'haiku')
+    await $.turn.complete(done('ANSWER: one route.', 'Look-id'))
+    save('m1', { running: 'none' })
+    await ends($, 'm1', 'One route.')
+    expect(tries()).toBe(1)
+    const told = await asks('m2', 'now rename the server', [161_858, 290_000, 415_466])
+    for (const part of [`\`${RUN}\``, '## NOW m2', 'RUNNING: none']) expect(told, part).toContain(part)
+    save('m2', { next: 'rename the last file', running: 'none', ask: '> now rename the server' })
+    expect(tries()).toBe(1)
+    await ends($, 'm2', 'It starts the server.')
+    expect([tries(), tidies()]).toEqual([2, 2])
+    // The finished run is not handed back as open: nothing runs, and the notes and the ask are the new job's.
+    const back = await after()
+    for (const part of [`Your run file: ${RUN}`, 'Running now: none', 'now rename the server', 'NEXT: rename the last file']) expect(back, part).toContain(part)
+    expect(back).not.toContain('add login')
+  })
+
+  test(`TC15: a chat where boss never sent a helper compacts too, its notes in a new run file (${where})`, async ($, on) => {
+    const { save, ends, asks, after, tries } = await noRun($, on, isHosted)
+    expect(await asks('m1', 'look at the server', [250_000]) ?? '').not.toContain('## NOW')
+    await ends($, 'm1', 'It starts the server.')
+    expect(tries()).toBe(0)
+    const told = await asks('m2', 'now rename the server', [161_858, 415_466])
+    for (const part of [`\`${SCRATCH}/boss-run-notes.md\` (create it)`, '## NOW m2', 'RUNNING: none']) expect(told, part).toContain(part)
+    save('m2', { running: 'none', ask: '> now rename the server' }, 'boss-run-notes.md')
+    await ends($, 'm2', 'It starts the server.')
+    expect(tries()).toBe(1)
+    expect(await after()).toContain(`Your run file: ${SCRATCH}/boss-run-notes.md\nRunning now: none`)
+  })
+
+  test(`TC16: with no helper a failed try is made again at the next turn ends, three at most, then one toast (${where})`, async ($, on) => {
+    const { state, save, ends, asks, tries, toasts } = await noRun($, on, isHosted)
+    Object.assign(state, { answer: 'reject', said: 'Compaction failed' })
+    for (const [turnId, tried] of [['m1', 1], ['m2', 2], ['m3', 3], ['m4', 3], ['m5', 3]] as const) {
+      await asks(turnId, 'go on with the server', [400_000, 415_466])
+      save(turnId, { running: 'none' })
+      await ends($, turnId, 'It starts the server.')
+      expect(tries()).toBe(tried)
+    }
+    expect(toasts).toEqual(['Boss could not shorten this long chat. It goes on as it is.'])
+  })
+}
+
+// The mark Claude Code keeps with a boss chat, coming back as the chat is opened again: nothing else of the session does.
+const openedAgain = (on: On) => on('state.get', (_, e, next) => (e.key === 'isBossChat' ? { value: { value: true, version: 1 } } : next(e)))
+for (const isHosted of [false, true]) {
+  const where = isHosted ? 'hosted' : 'terminal'
+
+  test(`TC17: a boss chat closed and opened again saves its notes and compacts, and gets its rules and notes back (${where})`, async ($, on) => {
+    const { save, ends, asks, after, tries } = await noRun($, on, isHosted, { isUsed: false })
+    openedAgain(on)
+    const told = await asks('m1', 'now rename the server', [280_000, 415_466])
+    expect(told).toContain('## NOW m1')
+    save('m1', { running: 'none', ask: '> now rename the server' })
+    await ends($, 'm1', 'It starts the server.')
+    expect(tries()).toBe(1)
+    const back = await after()
+    for (const part of [AFTER_COMPACT, `Your run file: ${RUN}`, 'Running now: none', 'ASK: > now rename the server']) expect(back, part).toContain(part)
+  })
+
+  test(`TC18: a chat opened again without the mark is left alone, whatever its text says of boss (${where})`, async ($, on) => {
+    const { save, ends, asks, after, tries } = await noRun($, on, isHosted, { isUsed: false })
+    expect(await asks('m1', 'what does /boss do, and is boss any good?', [280_000, 415_466])).toBeUndefined()
+    save('m1', { running: 'none' })
+    await ends($, 'm1', 'It starts the server.')
+    expect([tries(), await after()]).toEqual([0, ''])
+  })
+
+  test(`TC19: a background command with no run on the card is named until it ends, and the card stays away (${where})`, async ($, on) => {
+    const { save, ends, asks, after, tries } = await noRun($, on, isHosted, { tool: background })
+    await startBackground($, 'npm run build')
+    expect(await card($)).toBeNull()
+    expect(await asks('m1', 'now rename the server', [280_000, 415_466])).toContain('RUNNING: bg:bk9: Background command\n')
+    save('m1', { running: 'bg:bk9: Background command' })
+    await ends($, 'm1', 'It starts the server.')
+    expect(tries()).toBe(1)
+    expect(await after()).toContain('Running now: bg:bk9: Background command\n')
+    expect(await card($)).toBeNull()
+    await notified($, '<task-notification>\n<task-id>bk9</task-id>\n<status>completed</status>\n</task-notification>')
+    expect(await after()).toContain('Running now: none')
+    expect(await asks('m2', 'and the next one', [280_000, 415_466])).toContain('RUNNING: none\n')
+  })
+}
+
+for (const [what, use] of [
+  ['a typed /boss', ($: Engine) => $.classic.UserPromptSubmit({ prompt: '/boss add login' } as never)],
+  ['the boss skill', ($: Engine) => $.tool.call({ tool: 'Skill', skill: 'boss:boss' })],
+  ['a boss agent', ($: Engine) => spawn($, 'boss:errand', 'Look', 'haiku')],
+] as const) {
+  test(`TC17: ${what} leaves the mark in the chat, once; a message that only names boss leaves none`, async ($, on) => {
+    const kept: unknown[] = []
+    on('state.set', (_, e, next) => {
+      if (e.key === 'isBossChat') kept.push([e.value, e.lasts])
+      return next(e)
+    })
+    boss(on)
+    await $.classic.UserPromptSubmit({ prompt: 'what does /boss do?' } as never)
+    expect(kept).toEqual([])
+    await use($)
+    await use($)
+    expect(kept).toEqual([[true, 'transcript']])
+  })
+}
+
+test('TC19: a command the card let go of while it runs is still named; one stopped, or gone from Claude Code\'s own list, is not', async ($, on) => {
+  const { asks } = await noRun($, on, false, { tool: background })
+  await begin($, 'm0')
+  await spawn($, 'boss:errand', 'Look', 'haiku')
+  await startBackground($)
+  await $.turn.complete(done('ANSWER: one route.', 'Look-id'))
+  await finish($, 'm0', 'One route.')
+  const shell = { id: 'bk9', type: 'shell', status: 'running', description: 'dev' }
+  // The new message clears the card, and reading its output does not end it.
+  await $.tool.call({ tool: 'GetTask', taskId: 'bk9' } as never)
+  expect(await asks('m1', 'now rename the server', [415_466], { background_tasks: [shell] })).toContain('RUNNING: bg:bk9: Background command\n')
+  await $.tool.call({ tool: 'TaskStop', task_id: 'bk9' } as never)
+  expect(await asks('m2', 'and the next one', [415_466])).toContain('RUNNING: none\n')
+  await startBackground($)
+  expect(await asks('m3', 'and the next one', [415_466], { background_tasks: [] })).toContain('RUNNING: none\n')
+})
+
+// What Claude Code's own list shows at a turn's end; boss started none but the errand.
+const OTHERS = [
+  { id: 'a7', type: 'subagent', status: 'running', description: 'Look for\nthe route', agent_type: 'Explore' },
+  { id: 'w2', type: 'workflow', status: 'running', description: 'Runs the checks', name: 'release-check' },
+  { id: 'n4', type: 'monitor', status: 'running', description: 'Watch the log' },
+  { id: 'bk9', type: 'shell', status: 'running', description: 'dev', command: 'npm run dev' },
+]
+const ERRAND = { id: 'Look-id', type: 'subagent', status: 'running', description: 'Look', agent_type: 'boss:errand' }
+const OTHERS_LINE = 'a7: Explore, Look for the route; w2: workflow, Runs the checks; n4: monitor, Watch the log; bg:bk9: Background command'
+const over = (id: string, status = 'completed') => `<task-notification>\n<task-id>${id}</task-id>\n<output-file>/t/${id}</output-file>\n<status>${status}</status>\n<summary>Over.</summary>\n</task-notification>`
+for (const isHosted of [false, true]) {
+  const where = isHosted ? 'hosted' : 'terminal'
+
+  test(`TC20: all that Claude Code says still runs is named once in the ask, the compaction and the hand-back, until it ends (${where})`, async ($, on) => {
+    const { save, ends, asks, after, compacted, ranCommands } = await noRun($, on, isHosted)
+    await spawn($, 'boss:errand', 'Look', 'haiku')
+    const all = `Look-id: Researcher, Look; ${OTHERS_LINE}`
+    expect(await asks('m1', 'now rename the server', [415_466], { background_tasks: [ERRAND, ...OTHERS] })).toContain(`RUNNING: ${all}\n`)
+    save('m1', { running: all })
+    await $.classic.Stop({ stop_hook_active: true, last_assistant_message: 'It starts the server.', background_tasks: [ERRAND, ...OTHERS] } as never)
+    await ends($, 'm1', 'It starts the server.')
+    expect(isHosted ? ranCommands.map(one => one.args) : compacted).toEqual([expect.stringContaining(`(${all})`)])
+    expect(await after()).toContain(`Running now: ${all}\n`)
+    // Each one leaves as it ends: by its notice, its own last turn, or Claude Code's next list. A monitor's event is no end.
+    await notified($, '<task-notification>\n<task-id>n4</task-id>\n<summary>Monitor event: "log"</summary>\n<event><status>w2</status></event>\n</task-notification>')
+    await notified($, over('bk9'))
+    await $.turn.complete(done('ANSWER: one route.', 'Look-id'))
+    await $.turn.complete(done('One route.', 'a7'))
+    expect(await after()).toContain('Running now: w2: workflow, Runs the checks; n4: monitor, Watch the log\n')
+    expect(await asks('m2', 'and the next one', [200_000, 415_466], { background_tasks: [] })).toContain('RUNNING: none\n')
+    expect(await after()).toContain('Running now: none\n')
+  })
+
+  test(`TC21: a chat opened again names what Claude Code says still runs (${where})`, async ($, on) => {
+    const { save, ends, asks, after, compacted, ranCommands } = await noRun($, on, isHosted, { isUsed: false })
+    openedAgain(on)
+    expect(await asks('m1', 'now rename the server', [415_466], { background_tasks: OTHERS })).toContain(`RUNNING: ${OTHERS_LINE}\n`)
+    save('m1', { running: OTHERS_LINE })
+    await ends($, 'm1', 'It starts the server.')
+    expect(isHosted ? ranCommands.map(one => one.args) : compacted).toEqual([expect.stringContaining(`(${OTHERS_LINE})`)])
+    expect(await after()).toContain(`Running now: ${OTHERS_LINE}\n`)
+  })
+
+  test(`TC22: a chat opened again, boss not used since: a true test count and a push go through, and no other rule speaks (${where})`, async ($, on) => {
+    const { state, run, sent, after } = await opened($, on, isHosted)
+    openedAgain(on)
+    expect(await run('m1')).toEqual(sent.none)
+    // Compacting it switches no other rule on.
+    expect(await after()).toContain(AFTER_COMPACT)
+    expect(await run('m2')).toEqual(sent.none)
+    // An answer picked there still comes back after a compaction.
+    expect(await after()).toContain('Answered since, oldest first: Colour? blue')
+    // Boss used again: every rule is on.
+    state.tokens = 1000
+    await $.classic.UserPromptSubmit({ prompt: '/boss go on' } as never)
+    expect(await run('m3')).toEqual(sent.all)
+  })
+}
+
+test('TC22: a chat opened again without the mark goes the same way', async ($, on) => {
+  const { run, sent, after } = await opened($, on, false)
+  expect(await run('m1')).toEqual(sent.none)
+  expect(await after()).toBe('')
+})
+
+// What each rule says in one turn of a chat opened again: `none`, as in a chat without boss, and `all`, once boss is used in it.
+async function opened($: Engine, on: On, isHosted: boolean) {
+  const run = await noRun($, on, isHosted, {
+    isUsed: false,
+    tool: e => (e.tool === 'AskUserQuestion' ? { result: { answers: { 'Colour?': 'blue' } } } : { result: {} }),
+  })
+  run.state.tokens = 1000
+  companion(on, () => ({ value: { exitCode: 0, stdout: '/repo\n283\n', stderr: '' } }))
+  on('classic.PostToolUse', () => ({}))
+  const turn = async (turnId: string) => {
+    await typed($, 'push the fix')
+    const said = await $.classic.UserPromptSubmit({ prompt: 'push the fix' } as never)
+    await begin($, turnId, 'push the fix')
+    const pushed = await push($)
+    await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Colour?', header: 'c', multiSelect: false, options: [] }] } as never)
+    const picked = await $.classic.PostToolUse({ tool_name: 'AskUserQuestion' } as never)
+    const reply = await finalReply($, 'Pushed; not read before the push. 444 tests passed.')
+    return { nudges: (said.additionalContext ?? []).length, pushed, picked: (picked.additionalContext ?? []).length, reply, card: await card($) }
+  }
+  return { ...run, run: turn, sent: {
+    none: { nudges: 0, pushed: undefined, picked: 0, reply: undefined, card: null },
+    all: { nudges: 2, pushed: SENDS(283), picked: 1, reply: UNSEEN, card: null },
+  } }
+}
+
+test('TC23: a compaction in the middle of a turn names what this turn started, until it ends', async ($, on) => {
+  const results: Record<string, object> = {
+    Agent: { status: 'async_launched', agentId: 'a7' }, Monitor: { taskId: 'n4' }, Workflow: { status: 'async_launched', taskId: 'w2' }, Bash: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bk9' }, GetTask: { taskId: 'x1' },
+  }
+  const { after, asks } = await noRun($, on, false, { tool: e => ({ result: results[e.tool] ?? {} }) })
+  // The last list was empty.
+  await asks('m0', 'hello', [1000], { background_tasks: [] })
+  await typed($, 'now rename the server')
+  await begin($, 'm1', 'now rename the server')
+  await $.tool.call({ tool: 'Agent', subagent_type: 'Explore', description: 'Look for the route', prompt: 'Look', run_in_background: true } as never)
+  await $.tool.call({ tool: 'Monitor', description: 'Watch the log', command: 'tail -f log' } as never)
+  await $.tool.call({ tool: 'Workflow', script: 'x' } as never)
+  await $.tool.call({ tool: 'GetTask', taskId: 'x1' } as never)
+  await startBackground($)
+  const back = await after()
+  for (const id of ['a7: ', 'n4: ', 'w2: ', 'bg:bk9: Background command']) expect(back.split(id), id).toHaveLength(2)
+  expect(back).not.toContain('x1')
+  await $.turn.complete(done('One route.', 'a7'))
+  for (const id of ['n4', 'w2']) await notified($, over(id, 'killed'))
+  await $.tool.call({ tool: 'TaskStop', task_id: 'bk9' } as never)
+  expect(await after()).toContain('Running now: none\n')
+})
+
+test('TC23: a model run in a background command is named as on the card, and no more once it ended', async ($, on) => {
+  const { asks, after } = await noRun($, on, false, { tool: background })
+  await typed($, 'review it')
+  await begin($, 'm0')
+  await $.tool.call({ tool: 'Bash', command: 'node /x/codex-companion.mjs task --cwd /s "review it"', run_in_background: true })
+  expect(await after()).toContain('Running now: bg:bk9: Codex, Codex review\n')
+  const shell = { id: 'bk9', type: 'shell', status: 'running', description: 'review' }
+  expect(await asks('m1', 'go on', [415_466], { background_tasks: [shell] })).toContain('RUNNING: bg:bk9: Codex, Codex review\n')
+  await notified($, over('bk9'))
+  expect(await after()).toContain('Running now: none\n')
+})
 
 const BAD: [string, (run: Long) => void][] = [
   ['they are another turn\'s, with an unrelated newer line', run => {
@@ -6004,7 +6274,7 @@ test('SN10: a chat without boss gets nothing after a compaction', async ($, on) 
   expect((await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext ?? []).toEqual([])
 })
 
-test('SN11: below the limit, with auto-compaction off, or with no run on the card, nothing is sent back to save', async ($, on) => {
+test('SN11: below the limit or with auto-compaction off, nothing is sent back to save; with no run on the card it is', async ($, on) => {
   const { stop, state, asked } = await unsaved($, on)
   for (const tokens of [299_999, undefined]) {
     state.tokens = tokens
@@ -6022,7 +6292,7 @@ test('SN11: below the limit, with auto-compaction off, or with no run on the car
   await finish($, 'm2', 'Done: the login page works.')
   await typed($, 'what does this file do')
   await begin($, 'm3', 'what does this file do')
-  expect((await stop('It starts the server.')) ?? '').not.toContain('## NOW')
+  expect(await stop('It starts the server.')).toContain('## NOW m3')
 })
 
 for (const isHosted of [false, true]) {

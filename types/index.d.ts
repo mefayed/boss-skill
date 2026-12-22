@@ -112,6 +112,6 @@ export type BossLaneState = {
 
 declare module 'claude-code' {
   interface PluginState {
-    boss: { live: Shaped<BossLiveState>; isHidden: boolean; learn: Shaped<BossLearnState>; lane: Shaped<BossLaneState>; ships: Record<string, number> }
+    boss: { live: Shaped<BossLiveState>; isHidden: boolean; learn: Shaped<BossLearnState>; lane: Shaped<BossLaneState>; ships: Record<string, number>; isBossChat: boolean; tasks: Record<string, string> }
   }
 }

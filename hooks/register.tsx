@@ -17,6 +17,10 @@ const live = atom(
 )
 const isHidden = atom({ plugin: 'boss', key: 'isHidden' } as const, false)
 const learn = atom({ plugin: 'boss', key: 'learn' } as const, { isBoss: false, asked: false, wroteMemory: false, blocked: false }, { shape: 'learn-1' })
+// Whether boss was used in this chat, kept in its transcript: a chat opened again is still shortened, and /clear drops it. Every other rule reads `learn`.
+const isBossChat = atom({ plugin: 'boss', key: 'isBossChat' } as const, false)
+// What runs in the background, on the card or not, each named as the notes name it: Claude Code's own list at the last turn end, and what started or ended since.
+const tasks = atom({ plugin: 'boss', key: 'tasks' } as const, {})
 // The person's task and the lane it named, apart from `learn`, so a new field never drops a live session's isBoss.
 const taskLane = atom(
   { plugin: 'boss', key: 'lane' } as const,
@@ -1132,6 +1136,8 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
   let day: Partial<Day> | null = null
   let verdict: BossLiveResult | null = null
   let counted: typeof dayRun = dayRun
+  // A command off the card may run on; anything else that ends there is over.
+  if (id !== undefined && ((await read($, live)).jobs[id]?.lane ?? 'command') !== 'command') await dropTask($, id)
   await update($, live, s => {
     const job = id === undefined ? undefined : how.timer === true ? s.jobs[id] : (s.jobs[id] ?? s.agents[id])
     if (id === undefined || job === undefined) return s
@@ -1218,13 +1224,30 @@ async function compactChat($: $, instructions?: string): Promise<boolean> {
 async function compactOr($: $, toast: string, instructions?: string) {
   if (!(await compactChat($, instructions).catch(() => false))) $.ui.toast(toast)
 }
-// Whether the main chat may compact now: its turn over, a boss run on the card, and nothing asked, typed or pending.
+// For shortening the chat alone: boss was used in it, before it was closed and opened again too.
+const wasBossUsed = async ($: $) => (await read($, learn)).isBoss || (await read($, isBossChat))
+async function markBoss($: $) {
+  await update($, learn, s => (s.isBoss ? s : { ...s, isBoss: true }))
+  if (!(await read($, isBossChat))) await update($, isBossChat, () => true, { lasts: 'transcript' })
+}
+// Whether the main chat may compact now: its turn over, boss used in it (no run need be on the card), and nothing asked, typed or pending.
 // `isRunning`: asked as the turn's reply is checked, just before it is over.
 async function mayTidy($: $, turnId: string, isRunning = false): Promise<boolean> {
   const isQuiet = mainTurn?.id === turnId && mainTurn.running === isRunning && !typedOver.has(turnId) && personSeq <= mainTurnSeq && askSeq <= personSeq
-  return isQuiet && compactAfterHandoff === 0 && asking.size === 0 && !(await read($, live)).isWaiting && (await isRunOnCard($))
+  return isQuiet && compactAfterHandoff === 0 && asking.size === 0 && !(await read($, live)).isWaiting && (await wasBossUsed($))
 }
 const named = ([id, job]: [string, BossLiveJob]) => `${id}: ${ROLE[job.lane] ?? job.lane}, ${job.description}`
+// All that runs, each once, for the notes and what comes back after a compaction: the card's agents and jobs, then the rest.
+async function running($: $): Promise<string[]> {
+  const { jobs } = await read($, live)
+  const known = await read($, tasks)
+  // A model run in a background command may be over before boss reads its output.
+  const onCard = Object.entries(jobs).filter(([id, job]) => job.lane !== 'command' && (!id.startsWith('bg:') || known[id] !== undefined))
+  return [...onCard.map(named), ...Object.entries(known).filter(([id]) => (jobs[id]?.lane ?? 'command') === 'command').map(([, line]) => line)]
+}
+// One task of `tasks`. A command is `bg:<id>` in fixed words, as on the card.
+const taskLine = (id: string, type: string, what: string): [string, string] => (type === 'shell' ? [`bg:${id}`, `bg:${id}: Background command`] : [id, `${id}: ${type}, ${short(what)}`])
+const dropTask = ($: $, id: string) => update($, tasks, ({ [id]: _, [`bg:${id}`]: _command, ...rest }) => rest)
 // The Claude agents at work: Codex, outside models and background commands are no lane of boss's own.
 const agentsOf = (jobs: Record<string, BossLiveJob>) => Object.entries(jobs).filter(([, job]) => job.lane in LANES)
 // The newest run file in the session's scratch folder, or the one to create (`isNew`). Null when no one folder is known.
@@ -1249,18 +1272,18 @@ async function saveDue($: $, answer: string, isAlone: boolean): Promise<string |
   if (file === null || isNoted(file.text, id, agentsOf(jobs).map(([agent]) => agent))) return null
   saveAskedIn = id
   isSaveRetry = false
-  return SAVE_NOTES(file.path, id, Object.entries(jobs).map(named), { isNew: file.isNew, isAlone })
+  return SAVE_NOTES(file.path, id, await running($), { isNew: file.isNew, isAlone })
 }
 // What the hooks know after a compaction; null when that is nothing.
 async function handBack($: $): Promise<string | null> {
   const file = await runFile($)
   const now = file === null ? null : readNow(file.text)
-  const running = Object.entries((await read($, live)).jobs).map(named)
+  const runs = await running($)
   const path = file === null || file.isNew ? null : file.path
   // A typed /compact is no message for boss.
   const said = asked === null || /^\s*\/compact\b/.test(asked.text) ? null : asked.text
-  if (path === null && running.length === 0 && said === null && answers.length === 0) return null
-  return HAND_BACK(path, now !== null && now.code === mainTurn?.id ? now.block : null, running, said, answers.join('; '))
+  if (path === null && runs.length === 0 && said === null && answers.length === 0) return null
+  return HAND_BACK(path, now !== null && now.code === mainTurn?.id ? now.block : null, runs, said, answers.join('; '))
 }
 // Compacts a long main chat between turns, never on notes not saved in its last turn. A refusal or skip is quiet, and the next turn end tries again.
 async function tidy($: $, turnId: string) {
@@ -1276,7 +1299,7 @@ async function tidy($: $, turnId: string) {
   }
   // A refusal comes at once: the toast waits half a second for it.
   const soon = $.clock.after(500, tell)
-  const hasRun = await compactChat($, TIDY_KEEP(Object.entries(jobs).map(named), file.path)).catch(() => false)
+  const hasRun = await compactChat($, TIDY_KEEP(await running($), file.path)).catch(() => false)
   soon.cancel()
   tidyFails = hasRun ? 0 : tidyFails + 1
   if (hasRun) tell()
@@ -1292,6 +1315,8 @@ async function isRunOnCard($: $): Promise<boolean> {
 // A task's own notice that it ended names its id: the command it names leaves the card.
 // shortcut: the notice's wording is not typed, so its id is matched as text; the read and the cap still end it.
 async function endNoticed($: $, text: string) {
+  // Its status stands before its summary; a monitor's event carries none, and the monitor goes on.
+  for (const [, id = ''] of text.matchAll(/<task-id>([^<]+)<\/task-id>(?:(?!<summary>|<task-id>)[\s\S])*<status>/g)) await dropTask($, id)
   const ids = Object.entries((await read($, live)).jobs).filter(([id, job]) => job.lane === 'command' && text.includes(id.slice(3)))
   for (const [id] of ids) await endJob($, id)
 }
@@ -1351,18 +1376,21 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
   // The main session asks in Claude Code's own picker: in a boss session, your turn until it returns.
   if (e.tool === 'AskUserQuestion' && e.agentId === undefined) {
     await update($, learn, s => ({ ...s, asked: true }))
-    if (!(await read($, learn)).isBoss) return next(e)
+    const pick = async () => {
+      const ran = await next(e)
+      const given = ran.result as { answers?: unknown; response?: unknown } | undefined
+      for (const [question, answer] of Object.entries(given?.answers ?? {})) answers.push(`${question} ${String(answer)}`)
+      if (typeof given?.response === 'string' && given.response !== '') answers.push(given.response)
+      return ran
+    }
+    if (!(await read($, learn)).isBoss) return pick()
     const now = await $.clock.now()
     const asked = (Array.isArray(e.questions) ? e.questions : []).map(q => ({ text: short(String(q.question), 70), pick: null, isLeastSure: false }))
     await update($, live, s => ({ ...s, isWaiting: true, inPicker: true, waitingSince: s.waitingSince ?? now, questions: asked }))
     // The person is asked until the picker returns, answered or refused.
     await update($, taskLane, n => ({ ...n, asking: true }))
     try {
-      const ran = await next(e)
-      const given = ran.result as { answers?: unknown; response?: unknown } | undefined
-      for (const [question, answer] of Object.entries(given?.answers ?? {})) answers.push(`${question} ${String(answer)}`)
-      if (typeof given?.response === 'string' && given.response !== '') answers.push(given.response)
-      return ran
+      return await pick()
     } finally {
       await update($, live, s => ({ ...s, isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
       await update($, taskLane, n => ({ ...n, asking: false }))
@@ -1699,7 +1727,7 @@ export const register: Register = on => {
     }
     if (lane !== undefined && ran.agentId !== undefined) {
       // A boss agent makes this a boss session; a builder or errand on the named model does the lane's work.
-      await update($, learn, s => (s.isBoss ? s : { ...s, isBoss: true }))
+      await markBoss($)
       await credit($, lane, shortModel(e.model ?? ran.model))
       // A new builder resets "stuck" (withBrief), so the stuck list starts over with it.
       if (isBuilder(lane)) {
@@ -1807,6 +1835,7 @@ export const register: Register = on => {
     if (e.agentId !== undefined) {
       // Interrupted, refused or cut off by an error: stopped, not done.
       await endJob($, e.agentId, e.answer, { stopped: e.reason !== 'answer' })
+      await dropTask($, e.agentId)
     } else {
       // Aborted or answered, the main turn is over: the card stops looking busy.
       mainTurn = { id: e.turnId, running: false, at: mainTurn?.at ?? 0, hasCall: false }
@@ -1830,7 +1859,7 @@ export const register: Register = on => {
       // A message typed over this turn is already on its way: no toast to chase it.
       if (isNew && !typedOver.has(e.turnId)) $.ui.toast('Boss needs your answer')
     }
-    if (e.agentId === undefined && (await read($, learn)).isBoss) {
+    if (e.agentId === undefined && (await wasBossUsed($))) {
       const isAsk = asksAnything(e.answer)
       // Answered already when the person wrote over this turn.
       if (isAsk && !typedOver.has(e.turnId) && personSeq <= mainTurnSeq) askSeq = ++seq
@@ -1922,7 +1951,7 @@ export const register: Register = on => {
     const isPerson = e.source === undefined || e.source === 'user' || e.source === 'sdk'
     // A background builder's notice arrives as a system message: it gets the builder reminder only.
     if (!isPerson && e.source !== 'system') return ran
-    if (isPerson && /^\s*\/boss(?![\w-])/.test(e.prompt)) await update($, learn, s => ({ ...s, isBoss: true }))
+    if (isPerson && /^\s*\/boss(?![\w-])/.test(e.prompt)) await markBoss($)
     // Only the person's message starts a task over: a notice neither clears nor names a lane. An answer to boss's
     // own question keeps the lane still owed, unless it says inline.
     let lane: string | null = null
@@ -1953,8 +1982,16 @@ export const register: Register = on => {
   on('classic.Stop', async ($, e, next) => {
     const ran = await next(e)
     const s = await read($, learn)
-    if (e.agent_id !== undefined || !s.isBoss) return ran
+    if (e.agent_id !== undefined || !(await wasBossUsed($))) return ran
+    // Claude Code's own list replaces what was known, so a task whose end sent no notice goes too; an older version sends none.
+    const list = e.background_tasks
+    if (list !== undefined) await update($, tasks, () => Object.fromEntries(list.map(task => taskLine(task.id, task.agent_type ?? task.type, task.description))))
     const answer = e.last_assistant_message ?? ''
+    // Opened again and boss not used since: its notes are asked for, nothing else is checked.
+    if (!s.isBoss) {
+      const save = e.stop_hook_active ? null : await saveDue($, answer, true)
+      return save === null ? ran : { ...ran, block: save }
+    }
     // Read even on a reply after a send-back: the offer is the reply's, not the check's.
     await offer($, answer)
     // A question waits for the person's next message, which then keeps the lane.
@@ -2012,7 +2049,7 @@ export const register: Register = on => {
   // watch paths); its change events then mark the proof stale.
   on('classic.SessionStart', async ($, e, next) => {
     const ran = await next(e)
-    const isReread = e.source === 'compact' && (await read($, learn)).isBoss
+    const isReread = e.source === 'compact' && (await wasBossUsed($))
     const back = isReread ? await handBack($).catch(() => null) : null
     const started = isReread ? { ...ran, additionalContext: [...(ran.additionalContext ?? []), AFTER_COMPACT, ...(back === null ? [] : [back])] } : ran
     if (proved === null || proved.size === 0) return started
@@ -2042,7 +2079,7 @@ export const register: Register = on => {
       agentWriteSeq += 1
     }
     try {
-      if (e.agentId === undefined && e.tool === 'Skill' && /^(boss:)?boss$/.test(e.skill)) await update($, learn, s => ({ ...s, isBoss: true }))
+      if (e.agentId === undefined && e.tool === 'Skill' && /^(boss:)?boss$/.test(e.skill)) await markBoss($)
       // A boss turn's first call starts the 20 s wait for the working line; the timer checks it is still that turn.
       if (e.agentId === undefined && mainTurn?.running === true && !mainTurn.hasCall && (await read($, learn)).isBoss) {
         const turn = (mainTurn = { ...mainTurn, hasCall: true })
@@ -2095,6 +2132,15 @@ export const register: Register = on => {
       }
       const told: string[] = await after(ran.deny !== undefined)
       const isDone = ran.deny === undefined && ran.isError !== true
+      if (isDone && e.agentId === undefined) {
+        // A task this turn starts or stops: a compaction may come before Claude Code's next list.
+        if (e.tool === 'TaskStop') await dropTask($, e.task_id ?? e.shell_id ?? '')
+        const { backgroundTaskId, taskId, agentId, status } = (ran.result ?? {}) as Record<string, unknown>
+        const id = e.tool === 'Bash' ? backgroundTaskId : e.tool === 'Monitor' || e.tool === 'Workflow' ? taskId : status === 'async_launched' ? agentId : undefined
+        const { description = '' } = e as { description?: unknown }
+        const line = typeof id === 'string' ? taskLine(id, e.tool === 'Bash' ? 'shell' : String(e.tool).toLowerCase(), String(description)) : null
+        if (line !== null) await update($, tasks, all => ({ ...all, [line[0]]: line[1] }))
+      }
       // A task's first agent owes the triage line as its first edit does: asked once, whichever comes first.
       if (isDone && e.agentId === undefined && e.tool === 'Agent' && !ownWork.isTriaged && (await read($, learn)).isBoss) {
         ownWork.isTriaged = true
