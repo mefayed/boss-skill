@@ -150,8 +150,35 @@ function isForLane(line: string, lane: BossLiveLane): boolean {
   return tags.length === 0 || tags.includes('all') || tags.includes(lane === 'builder-deep' ? 'builder' : lane)
 }
 
-// Up to 5 lessons for this lane: CLAUDE.md's first, then project memory, newest file first.
-export async function recall($: $, lane: BossLiveLane): Promise<string[]> {
+// Words that say nothing about a brief's subject, its own labels included.
+const single = (word: string) => (word.length > 3 ? word.replace(/(?<!s)s$/, '') : word)
+const COMMON = new Set(('a all also an and any are as at ask be been before but by can do does done each every first for from has have he her his how if in into is it its more must never no none not now of on one only or other our out per she so than that the their them then there these they this those to two up use was we what when where which who why will with you your ' +
+  'add change new work repo goal files contract lessons verify facts tools untouched scratch required baseline report gates parts').split(' ').map(single))
+// The one family of words matched as each other: a UI lesson rarely names the part a brief is about.
+const SCREEN_WORDS = new Set(['ui', 'screen', 'page', 'button', 'css', 'tailwind', 'layout', 'popup', 'menu', 'tooltip', 'icon', 'modal', 'dialog', 'dropdown', 'theme'])
+
+// The distinct words of a text, plural "s" off; REPO-style lines and file paths are left out.
+function words(text: string): Set<string> {
+  const plain = text.replace(/^.*\b(?:REPO|PARTS|SCRATCH)\**:.*$/gm, ' ').replace(/\[(?:builder|inspector|errand|all)\]/g, ' ').replace(/(?:[~.]*\/\S+|\S+\/\S+\.\w+)/g, ' ')
+  const found = (plain.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).map(single)
+  return new Set(found.filter(word => !COMMON.has(word)).map(word => (SCREEN_WORDS.has(word) ? 'ui' : word)))
+}
+
+// Lessons whose trigger shares words with the brief come first, by the share of the trigger matched, so
+// long triggers and long briefs gain little by length; then body-only matches; then the order given.
+export function rank(lines: string[], brief: string): string[] {
+  const asked = words(brief)
+  const score = (line: string) => {
+    const [, trigger = '', body = ''] = /^([^:]*)(.*)$/s.exec(line) ?? []
+    const head = words(trigger)
+    const hits = (set: Set<string>) => [...set].filter(word => asked.has(word)).length
+    return hits(head) > 0 ? 1 + hits(head) / head.size : Math.min(2, hits(words(body))) / 10
+  }
+  return lines.map(line => ({ line, score: score(line) })).sort((a, b) => b.score - a.score).map(one => one.line)
+}
+
+// Up to 10 lessons for this lane, the ones that match the brief first; then CLAUDE.md's, then project memory, newest file first.
+export async function recall($: $, lane: BossLiveLane, brief: string): Promise<string[]> {
   const at = await places($)
   if (at === null) return []
   const found: string[] = []
@@ -166,7 +193,7 @@ export async function recall($: $, lane: BossLiveLane): Promise<string[]> {
   } catch {
     // No memory folder for this project.
   }
-  return [...new Set(found)].filter(line => isForLane(line, lane)).slice(0, 5)
+  return rank([...new Set(found)].filter(line => isForLane(line, lane)), brief).slice(0, 10)
 }
 
 export function withLessons(brief: string, lessons: string[]): string {

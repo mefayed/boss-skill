@@ -121,7 +121,7 @@ Every step you take re-reads the whole chat: send independent reads and checks t
    UNTOUCHED: files/areas that must not change
    DONE WHEN: criteria no check can carry (else just "CONTRACT passes, VERIFY green")
    FACTS: decisions from earlier subtasks that must be honored
-   LESSONS: up to 5 lessons that match this task (Learning rule), or "none"
+   LESSONS: up to 10 lessons that match this task (Learning rule), or "none"
    ```
 
    Errand brief, five lines: `ASK:` one sentence; `REPO:` absolute path of the repo; `TOOLS:` named skills/MCP servers/commands, if any; `LESSONS:` as in the builder brief; `DETAIL: concise` (default, report ≤10 lines) or `full` (≤30 lines; larger goes to a scratchpad file, report the path). It always ends: `READ-ONLY — no file edits, no state-changing commands; if the ask requires one, stop and report it under OPEN.` Reports: `ANSWER / EVIDENCE (file:line, or command + key output) / OPEN`. An errand that ran writable tooling (Bash beyond read-only commands, a writable MCP tool) → re-run the content baseline and compare; any change is a failed dispatch — inspect it before any cleanup. Errand answers are claims with no diff: when one drives an irreversible action, re-run the decisive check yourself or escalate to a builder. Any agent's absence claim ("no match", "no other callers") or cited line that FILES or a decision rests on gets one targeted grep or read first.

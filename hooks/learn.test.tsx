@@ -120,7 +120,7 @@ const LESSON_FILES = {
   [`${MEMORY}/tests.md`]: { text: 'when running tests: use bun test\nwhen naming: plain words\nwhen looking up [errand]: cite the line\nwhen q: r', at: 1000 },
 }
 
-test('a builder brief gains the matching lessons from CLAUDE.md and project memory, five at most', async ($, on) => {
+test('a builder brief gains the matching lessons from CLAUDE.md and project memory, in file order when no words match', async ($, on) => {
   const prompts = world(on, LESSON_FILES)
   await spawn($, 'boss:builder', `REPO: ${REPO}\nGOAL: add a flag`)
   expect(prompts.at(-1)).toBe(
@@ -129,7 +129,8 @@ test('a builder brief gains the matching lessons from CLAUDE.md and project memo
       '- when reporting [all]: put skipped checks first\n' +
       '- When writing temp files [builder]: keep them in the scratchpad\n' +
       '- when running tests: use bun test\n' +
-      '- when naming: plain words',
+      '- when naming: plain words\n' +
+      '- when q: r',
   )
 
   await spawn($, 'boss:inspector', `REPO: ${REPO}\nASK: x`, 'check')
@@ -139,6 +140,50 @@ test('a builder brief gains the matching lessons from CLAUDE.md and project memo
 
   // A brief that already carries its lessons is left alone.
   await spawn($, 'boss:builder', `REPO: ${REPO}\nLESSONS: when x: y`, 'again')
+  expect(prompts.at(-1)).toBe(`REPO: ${REPO}\nLESSONS: when x: y`)
+})
+
+// Eleven lessons, the sixth about UI work.
+const ELEVEN = [
+  'when committing: ask first',
+  'when pushing: name the branch',
+  'when a test fails: read the log',
+  'when the repo has files and a contract: list lessons',
+  'when writing docs: stay short',
+  'when UI work: sweep every control and popup in dark and light',
+  'when a secret is pasted: never print it',
+  'when a gap is found: fix it',
+  'when drawing a chart: label it',
+  'when billing: check the role',
+  'when releasing: bump the version',
+]
+const withMemory = (memory: string) => ({
+  [`${HOME}/.claude/CLAUDE.md`]: { text: `## Boss lessons\n${ELEVEN.map(line => `- ${line}`).join('\n')}` },
+  [`${MEMORY}/a.md`]: { text: memory },
+})
+const attached = (prompt = '') => (prompt.split('binding):\n')[1] ?? '').split('\n').map(line => line.slice(2))
+
+test('the lessons that match the brief come first, at most ten, then file order', async ($, on) => {
+  const prompts = world(on, withMemory('when releasing: bump the version\nwhen the tooltip flickers: debounce it'))
+  await spawn($, 'boss:builder', `REPO: ${REPO}\nGOAL: the save button on the settings screen needs new CSS`)
+  // The UI lesson, then the memory lesson about tooltips, then today's order; no lesson twice.
+  expect(attached(prompts.at(-1))).toEqual([ELEVEN[5], 'when the tooltip flickers: debounce it', ...ELEVEN.slice(0, 5), ...ELEVEN.slice(6, 9)])
+  await spawn($, 'boss:builder', `REPO: ${REPO}\nGOAL: close the modal on Escape`, 'modal')
+  expect(attached(prompts.at(-1))[0]).toBe(ELEVEN[5])
+})
+
+test('a matching project-memory lesson is attached past ten lessons of CLAUDE.md; a trigger word outweighs body words', async ($, on) => {
+  const prompts = world(on, withMemory('when tidying: the parser and the lexer\nwhen editing the parser: run its tests'))
+  await spawn($, 'boss:builder', `REPO: ${REPO}\nGOAL: speed up the parser and lexer`)
+  expect(attached(prompts.at(-1)).slice(0, 3)).toEqual(['when editing the parser: run its tests', 'when tidying: the parser and the lexer', ELEVEN[0]])
+  expect(attached(prompts.at(-1))).toHaveLength(10)
+})
+
+test('common words, brief labels and paths match nothing; lane tags and a filled LESSONS line still hold', async ($, on) => {
+  const prompts = world(on, withMemory('when the parser breaks [inspector]: rerun'))
+  await spawn($, 'boss:builder', `REPO: ${REPO}/billing role\nFILES: src/chart/version.ts\nCONTRACT: when the parser and /tmp/secret\nLESSONS: none`)
+  expect(attached(prompts.at(-1))).toEqual(ELEVEN.slice(0, 10))
+  await spawn($, 'boss:builder', `REPO: ${REPO}\nLESSONS: when x: y`, 'filled')
   expect(prompts.at(-1)).toBe(`REPO: ${REPO}\nLESSONS: when x: y`)
 })
 

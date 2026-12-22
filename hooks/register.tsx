@@ -1673,7 +1673,7 @@ export const register: Register = on => {
     const lists = await Promise.all(folders.map(async dir => (await $.fs.list(dir).catch(() => [])).filter(f => f.name.endsWith('.txt')).map(f => ({ path: `${dir}/${f.name}`, at: f.mtimeMs }))))
     const parts = lists.flat()
     // The owner's lessons, read from disk at each dispatch, so one learned mid-run reaches the next agent.
-    const prompt = lane === undefined ? e.prompt : withLessons(e.prompt, await recall($, lane))
+    const prompt = lane === undefined ? e.prompt : withLessons(e.prompt, await recall($, lane, e.prompt))
     // Boss's own builder starts light unless its brief names a connector or skill. A workflow's or a team's keeps its type.
     // A provider is named with its source: `boss@synced`.
     const isOurs = lane !== undefined && isBuilder(lane) && e.provider.plugin.split('@')[0] === $.plugin.name && !e.fork && e.workflow === undefined && e.isTeammate === undefined
