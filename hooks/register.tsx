@@ -319,7 +319,7 @@ let lastCard: { sig: string; source: string; alt: string } | null = null
 // cheaper once per run.
 // Turns left to wait for the checkpoint; 0 means no compaction is waiting.
 let compactAfterHandoff = 0
-// The size at which boss compacts the main chat itself, and whether it did since a turn last read below it.
+// The size at which boss compacts the main chat itself, and whether it did since a model call or turn end last read below it.
 // shortcut: a reload forgets it, so one more may run; move it into $.state if that matters.
 const TIDY_AT = 300_000
 let isTidied = false
@@ -330,6 +330,12 @@ let tidyFails = 0
 let saveAskedIn: string | null = null
 let saveMisses = 0
 let isSaveRetry = false
+// The main chat was read below the size, whoever shortened it: boss may save and compact again.
+function readShort() {
+  isTidied = false
+  tidyFails = 0
+  saveMisses = 0
+}
 // The stage the card last drew and when it began, to time what arrives with it.
 let stage: { mood: string; at: number } | null = null
 let cheaperForRun: number | null = null
@@ -1770,6 +1776,19 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // A turn may start short after a compaction and end past the size, so each main model call's own count is read too.
+  // Not the compaction's `tokensAfter`: it leaves out the system prompt and tools.
+  on('turn.step', async function* (_, e, next) {
+    const ran = yield* next(e)
+    if (e.agentId === undefined && ran.usage !== null) {
+      const { input_tokens, cache_creation_input_tokens, cache_read_input_tokens } = ran.usage
+      const tokens = input_tokens + cache_creation_input_tokens + cache_read_input_tokens
+      // A count of 0 is no reading.
+      if (tokens > 0 && tokens < TIDY_AT) readShort()
+    }
+    return ran
+  })
+
   on('turn.complete', async ($, e, next) => {
     const isCheckpointDue = compactAfterHandoff > 0
     // Compact only after the reply that holds the checkpoint (its Goal: and Next: lines).
@@ -1816,11 +1835,8 @@ export const register: Register = on => {
       // Answered already when the person wrote over this turn.
       if (isAsk && !typedOver.has(e.turnId) && personSeq <= mainTurnSeq) askSeq = ++seq
       const tokens = (await $.session.usage().catch(() => null))?.context.tokens
-      if (tokens !== undefined && tokens < TIDY_AT) {
-        isTidied = false
-        tidyFails = 0
-        saveMisses = 0
-      } else {
+      if (tokens !== undefined && tokens < TIDY_AT) readShort()
+      else {
         const file = await runFile($)
         const isSaved = file !== null && isNoted(file.text, e.turnId, agentsOf((await read($, live)).jobs).map(([id]) => id))
         // A miss counts only in a turn that was asked to save and ran to its end.

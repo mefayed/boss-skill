@@ -5258,6 +5258,20 @@ function long(on: On, isHosted = false, tool?: Parameters<typeof session>[1], en
     if (state.answer === 'reject') throw new Error('not available here')
     return state.answer === 'skip' ? { skip: 'not now' } : { messages: [{ role: 'user', text: 'Summary.', toolUses: [] }] } as never
   })
+  // One model call: the size it read (null when it reported none), which is then the last reading.
+  on('turn.step', async function* (_, e) {
+    const usage = state.tokens === undefined ? null : { model: e.model, input_tokens: Math.min(state.tokens, 2), cache_creation_input_tokens: Math.min(state.tokens, 9000), cache_read_input_tokens: Math.max(0, state.tokens - 9002), output_tokens: 500_000 }
+    yield { kind: 'text' as const, index: 0, text: 'Going on.' }
+    return { turnId: e.turnId, index: e.index, answer: 'Going on.', toolUses: [], stopReason: 'tool_use' as const, usage }
+  })
+  const reads = async ($: Engine, turnId: string, sizes: (number | undefined)[], agentId?: string) => {
+    for (const [index, tokens] of sizes.entries()) {
+      const last = state.tokens
+      state.tokens = tokens
+      for await (const _ of $.turn.step({ turnId, index, model: 'claude-opus', messageCount: 1, ...(agentId === undefined ? {} : { agentId }) })) void _
+      if (agentId !== undefined) state.tokens = last
+    }
+  }
   const tidies = () => run.toasts.filter(text => text === TIDY_TOAST).length
   // A main turn that ends with this reply, and the moment after it.
   const ends = async ($: Engine, turnId: string, answer = 'The builder is still going.', more: object = {}) => {
@@ -5265,7 +5279,7 @@ function long(on: On, isHosted = false, tool?: Parameters<typeof session>[1], en
     await $.turn.complete({ ...done(answer), turnId, ...more } as never)
     await run.clock.advance(5000)
   }
-  return { ...run, state, compacted, asked, tidies, ends, ranCommands, files, append, save }
+  return { ...run, state, compacted, asked, tidies, ends, reads, ranCommands, files, append, save }
 }
 
 test('TC1: at 300K after a boss turn, a builder still going, the chat compacts once with what boss needs, one toast, and the rules come back', async ($, on) => {
@@ -5582,6 +5596,91 @@ for (const isHosted of [false, true]) {
     const head = 'NEXT: wait for the builder, then inspect\nRUNNING: Add login-id: Builder, Add login\nASK: > No, use the blue button.\n> '
     expect(/y+/.exec(back)?.[0].length).toBe(4000 - head.length)
     expect(back).not.toContain('older than the last work')
+  })
+}
+
+// The chat at 308K compacts after `m1`, its notes saved.
+async function shortened($: Engine, on: On, isHosted: boolean) {
+  const run = await unsaved($, on, { isHosted })
+  run.state.tokens = 308_000
+  await run.stop()
+  run.save('m1')
+  await run.ends($, 'm1', 'Notes saved.')
+  expect(run.tries()).toBe(1)
+  // A turn that ends at 415K after these model calls: what boss was told, then its notes saved.
+  const goes = async (turnId: string, sizes: (number | undefined)[]) => {
+    await begin($, turnId, '')
+    await run.reads($, turnId, [...sizes, 415_466])
+    const told = await run.stop()
+    run.save(turnId)
+    await run.ends($, turnId, 'Notes saved.')
+    return told
+  }
+  return { ...run, goes }
+}
+
+for (const isHosted of [false, true]) {
+  const where = isHosted ? 'hosted' : 'terminal'
+
+  test(`TC11: after a compaction, a first turn that starts short and ends past 300K asks once for the notes and compacts again (${where})`, async ($, on) => {
+    const { reads, stop, save, ends, tries, tidies } = await shortened($, on, isHosted)
+    await begin($, 'm2', '')
+    await reads($, 'm2', [161_858, 290_000, 415_466])
+    expect(await stop()).toContain('## NOW m2')
+    expect(await stop()).toBeUndefined()
+    save('m2')
+    await ends($, 'm2', 'Notes saved.')
+    expect([tries(), tidies()]).toEqual([2, 2])
+  })
+
+  for (const [what, size] of [['left the chat at 310K', 310_000], ['left it at 300K', 300_000], ['reported no size', undefined], ['reported a size of 0', 0]] as const) {
+    test(`TC12: no second compaction by itself after one that ${what} (${where})`, async ($, on) => {
+      const { goes, reads, tries } = await shortened($, on, isHosted)
+      // An agent's own short chat says nothing about the main one.
+      await reads($, 'a1', [20_000], 'Add login-id')
+      for (const turnId of ['m2', 'm3']) expect(await goes(turnId, [size])).toBeUndefined()
+      expect(tries()).toBe(1)
+    })
+  }
+
+  test(`TC13: a typed /compact makes boss ready again (${where})`, async ($, on) => {
+    const { goes, tries } = await shortened($, on, isHosted)
+    expect(await goes('m2', [320_000])).toBeUndefined()
+    await typed($, '/compact')
+    expect(await goes('m3', [160_000])).toContain('## NOW m3')
+    expect(tries()).toBe(2)
+  })
+
+  test(`TC13: so does Claude Code's own compaction in the middle of a turn (${where})`, async ($, on) => {
+    const { goes, tries } = await shortened($, on, isHosted)
+    expect(await goes('m2', [320_000, 900_000, 160_000])).toContain('## NOW m2')
+    expect(tries()).toBe(2)
+  })
+
+  test(`TC13: also after boss gave up on saving its notes (${where})`, async ($, on) => {
+    const { misses, reads, stop, save, ends, tries } = await unsaved($, on, { isHosted })
+    for (const turnId of ['m2', 'm3', 'm4']) await misses(turnId)
+    expect(await misses('m5')).toBeUndefined()
+    await begin($, 'm6', '')
+    await reads($, 'm6', [900_000, 160_000, 415_466])
+    expect(await stop()).toContain('## NOW m6')
+    save('m6')
+    await ends($, 'm6', 'Notes saved.')
+    expect(tries()).toBe(1)
+  })
+
+  test(`TC13: also after three failed tries, which stay the last while the chat is long (${where})`, async ($, on) => {
+    const { state, ends, reads, tries, toasts } = await unsaved($, on, { isHosted })
+    Object.assign(state, { isSaving: true, answer: 'reject', said: 'Compaction failed' })
+    const turn = async (turnId: string, sizes: number[]) => {
+      await begin($, turnId, '')
+      await reads($, turnId, sizes)
+      await ends($, turnId)
+      return tries()
+    }
+    for (const [turnId, tried] of [['m2', 1], ['m3', 2], ['m4', 3], ['m5', 3]] as const) expect(await turn(turnId, [400_000, 415_466])).toBe(tried)
+    expect(toasts).toEqual(['Boss could not shorten this long chat. It goes on as it is.'])
+    expect(await turn('m6', [900_000, 160_000, 415_466])).toBe(4)
   })
 }
 
