@@ -313,6 +313,7 @@ skills/boss/challenge.md     challenge-mode procedure, read only when you ask fo
 skills/boss/codex.md         Codex name resolution and run procedure, read only when you name Codex or a model
 skills/boss/debate.md        debate procedure, read only when a debate runs
 skills/boss/inspect.md       inspection procedure, read only when an inspection runs
+skills/boss/design.md        design guide the builder follows when a page or screen has no look yet
 skills/boss/mode.md          full-chain procedure, read only when you ask for boss mode
 skills/boss/handoff.md       manual checkpoint to paste back, resume from a pasted one, plus when to suggest /clear
 skills/boss/grow.md          growth drafts procedure: profile, jobs, cold-read and claim checks; read only on /boss:grow
