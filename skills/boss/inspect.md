@@ -44,7 +44,7 @@ Phase 2 (SendMessage, same agent):
 
     CONTRACT: the step-1 contract as written, FIRST HUMAN TEST line first
     BASELINE: <step-3 recorded HEAD sha; with nothing built this session, `git rev-parse HEAD` for uncommitted work; with no git, the path of the saved before-state>
-    ACCESS: <run command; where the test login lives; any test address the person named; or none>
+    ACCESS: <run command; where the test login lives; any test address the person named; `KNOWN STEPS:` the project's `app-testing.md`, body word for word; or none>
     REQUIRED: first human test; press; `needs a try: <reader row, word for word>` for each; specialist: <area> for each of auth/permissions, migration, concurrency that your step-4 diff read found touched, and `specialist: security` for security or CVE work (none → omit); `failed-if: <the built plan's failed if line, word for word>` for a build from a debate winner or challenge plan (the challenge's final version wins)
 
 SendMessage cannot reach the same agent ("could not be resumed", seen in headless runs): dispatch a fresh inspector with one brief — FIRST HUMAN TEST (the recorded phase-1 line, word for word), then ASK, REPO, SCRATCH, the READ-ONLY line, CONTRACT, BASELINE, ACCESS and REQUIRED. The test stays frozen because you hold it. It counts as the same inspector run; say "inspector resumed as a fresh agent" in the report.
@@ -66,6 +66,12 @@ Never add a GOAL, a paraphrase, the builder's report, your review notes, your th
    - It does not reproduce from fresh state: report "inspector FAIL not reproduced: <setup>; <command>". Your own real-path run is then the evidence.
    - The FAIL comes from reading the ask differently than the contract did, and the product does what the contract says: it stays a FAIL. Report one line per failing check: `Still failing by the inspector's reading: it expected <X>, you get <Y>`, then the person's own words if they chose <Y> in this task. A FAIL that reproduces against the contract is a defect, never this line. Never call it passed, settled or accepted yourself; only the person settles it.
 7. Rounds are counted per inspection. Each gets at most two fix rounds (step 5's bounce, then the opus takeover) and three inspector runs. Still FAIL after the takeover: stop and ask the user (Failure handling), with the failing setup, command and output, and what was tried.
+
+8. Keep the testing note true, whatever the verdict (also after inline work you tested yourself, from your own commands). Source: the reply's STEPS line, never memory or a guess.
+   - No note yet: write one from the steps that worked. `as given`: change nothing.
+   - A changed step: replace that line in place, never add a second one or a history. A step the change under test broke is a FAIL, not a changed step: leave the line.
+   - It holds only how to start, reach and sign in, one line a step, with the date it last worked at the top. Never what counts as correct, a result, a bug, or a login's value. Over budget: join lines of screens this change did not touch, keeping every step.
+   - A discarded verdict changes nothing.
 
 ## Release read — once, before a push, merge, ship or deploy
 1. Size and base, per repo: the size is the whole unshipped change, earlier chats' commits included, counted with `git diff --shortstat <base>` plus untracked files, never your own edit. Base: `git merge-base HEAD <ref>`. `<ref>` is `'@{push}'` for a push (`origin/<branch>` when it has no upstream), the target branch for a local merge, `origin/HEAD` when the branch was never pushed (missing → `git ls-remote --symref origin HEAD` names the branch). No remote: the first HEAD in the run file; a first publish: `git hash-object -t tree /dev/null`. A merge of a pull request ships its remote head: `gh pr diff <n> > "<parts>/<name>.all"` replaces the two git lines. No git: `diff -ruN <saved before-state> <folder>` does.
