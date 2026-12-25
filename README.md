@@ -73,21 +73,21 @@ It also triggers on plain coding tasks without the slash command. The phrases yo
 
 </details>
 
-Directives last for the session until you countermand them. Boss also remembers standing preferences through Claude Code's own memory: say a preference once, or correct it twice, and it applies in future sessions too. Traits about you (not repo facts) are also offered as a line for your personal instructions file, so they travel across projects. Secrets are never stored.
+Directives last for the session until you countermand them. Boss keeps nothing between sessions, and its rules never use Claude's memory.
 
 ## Why
 
 Small, local work stays in your chat. Bigger work goes to a builder subagent on Haiku, Sonnet or Opus, each in its own isolated context, so your main chat stays lean. Before a decision that's expensive to undo, boss asks a Fable advisor. No Fable on your plan? Boss uses Opus wherever it would use Fable and says so once. When an approach needs proof, it runs a debate across Claude models.
 
 - **Sharp asks, not rewritten ones.** Before routing, boss checks every request against a diagnostic checklist: the precise operation, the separable tasks, a pass/fail it can verify, and the boundaries. It stays within the normal recon budget and asks you nothing extra. A fault it can't pin down quickly goes to the builder to trace. Your wording stays authoritative: a sharpening that would change what you meant shows up as a one-line judgment call, never a silent change.
-- **Recommends, then asks.** Before any edit, boss lists the choices your ask leaves open. It settles the cheap ones itself and shows them as one `assuming:` line. A choice that would be costly to get wrong comes as a short question with boss's pick, why, and what a wrong pick costs; something only you know comes with why boss needs it. They arrive at most 5 at a time, as a picker when Claude Code can show one. Answer in your own words: "sounds good" takes the picks, or change any one. Say "don't ask me next time" and boss decides these itself from then on, though it still asks what it can't undo, what would throw the build away, and what only you know; "check with me first" makes it ask about every pick. No answer like these approves a commit, push or new package: boss asks for those by name. The report names every outcome that is partial or not done, and everything boss prints is a short plain summary, with the detail there when you ask.
+- **Recommends, then asks.** Before any edit, boss lists the choices your ask leaves open. It settles the cheap ones itself and shows them as one `assuming:` line. A choice that would be costly to get wrong comes as a short question with boss's pick, why, and what a wrong pick costs; something only you know comes with why boss needs it. They arrive at most 5 at a time, as a picker when Claude Code can show one. Answer in your own words: "sounds good" takes the picks, or change any one. Say "don't ask me next time" and boss decides these itself for the rest of the session, though it still asks what it can't undo, what would throw the build away, and what only you know; "check with me first" makes it ask about every pick. No answer like these approves a commit or push: boss asks for those by name. A new package is yours to add: boss names it and its version, and you add it or tell boss to go without. The report names every outcome that is partial or not done, and everything boss prints is a short plain summary, with the detail there when you ask.
 - **Goes deeper on risky work by itself.** You just type `/boss <task>`. Small work is done and checked; normal work is built and then tried by a fresh model. Small work that grows past about 3 files or 100 lines is handed on and tried by a fresh model too, unless you asked to keep it in your chat. Work that touches login, security, permissions, data, migrations or anything hard to undo, or a hard-to-undo design choice, gets its plan checked by a fresh, stronger model before the build whenever that check could change a decision or catch a serious failure. The opening lines say so and boss doesn't wait: say "skip" to build straight away, or "check it harder" to have several models argue it out. These checks use Claude models only; `careful with tokens` turns them into a one-line offer.
 - **Fills in what an expert would add.** Boss adds the essentials your ask needs to work and be safe (handling at the edges where input, outside services, logins or saved data come in, tests of what you asked for, keeping your existing data safe) and names them in one `adding:` line. When a change renames a command, flag or setting, boss updates the old name in the docs in the same build. A new limit or rule your users would hit is asked first, and anything else is only suggested.
 - **Pages with no look yet get a design guide.** When you ask for a page or screen and leave the look open, the builder first reads a guide on finding the look in your own business, laying out the first screen, showing what you sell, and checking the result at computer and phone width. A redo after "it looks the same" changes the kind of design, not the shade. For a public page boss asks once for your logo, photos and words. You can say none, and it won't invent any facts about you.
 - **Smallest change that does the whole job.** Before planning new code, boss looks for what already exists in the project or the platform. Parts nobody asked for stay out. Every place the change must reach, and every safety check, stays in.
 - **Reads the whole change once, before a push.** When you ask for a push, a merge or a deploy of more than 100 lines, or one that touches a risky area, a fresh Opus reader reads everything that has not shipped yet, except lockfiles, binaries, generated files and files with over 2,000 changed lines, which it lists. It reports what a real person would hit. Smaller changes go straight out. Say "push anyway" to skip it; the report then says so.
 - **Security work gets an expert.** A security or CVE fix goes to the strongest lane (and to a security skill or agent if you have one). Boss looks up the official advisory, finds every route that reaches the weak code, shows the attack working on the old code and refused after the fix, and tries one variant. It never fetches or runs exploit code. The result says "refused in this test", or "unproven" if the attack couldn't be shown, and every security fix is labelled a candidate fix that needs expert review.
-- **Token efficiency.** Standing rules live in agent definitions, sent once per spawn and never repeated in briefs. Briefs are ten short fields. Reports are summaries. A bounce is a delta to a live agent, not a respawn. Escalation is bounded: one bounce, then a fresh Opus builder takes over.
+- **Token efficiency.** Standing rules live in agent definitions, sent once per spawn and never repeated in briefs. Briefs are nine short fields. Reports are summaries. A bounce is a delta to a live agent, not a respawn. Escalation is bounded: one bounce, then a fresh Opus builder takes over.
 - **Right-sized models.** Six lanes (haiku → opus-deep), routed by total expected cost _including review and rework_. A likely one-shot Sonnet beats Haiku-fail-then-Sonnet. Inline is the default: localized work (≤3 files, ≤~100 non-generated lines, an existing pattern, fast deterministic gates) never leaves main chat. Dispatch that buys no parallelism, specialization or context isolation costs a whole session for nothing.
 - **Review-first.** The supervisor reads the actual diff in full, names any file it did not open, re-runs the decisive gate itself or has the inspector run it, and checks test edits before trusting green. Builder reports are claims, not evidence. Builders never commit.
 - **Short by rule.** Reports cap at 8 lines, plain English, no tables or file:line stacks.
@@ -101,7 +101,8 @@ Small, local work stays in your chat. Bigger work goes to a builder subagent on 
 - **Call another AI vendor's model.** `rule` This edition runs Claude models only; name another vendor and boss says so in one line.
 - **Add tools or log in on its own.** `rule` It tells you what is missing.
 - **Loop.** `rule` One bounce, then a fresh Opus builder takes over. A debate gets one rebuttal round at most.
-- **Store secrets** in memory. `rule`
+- **Store secrets.** `rule` A password, token or key you type is written as `***` in its notes.
+- **Keep anything between sessions.** `rule` Its rules never use Claude's memory.
 - **Report in more than 8 lines.** `rule`
 
 ## How it works
@@ -119,7 +120,7 @@ Your task flows through these steps:
 <summary>The loop, step by step</summary>
 
 1. Supervisor sharpens the ask (precise operation, separable tasks, a pass/fail it can check, boundaries — within the recon budget), traces the affected code, splits the task, records a content baseline (`git diff HEAD` plus hashed untracked files — `git status` alone misses an edit to an already-modified file). Risky areas (auth, permissions, migrations or stored data, concurrency, destructive or external effects, a public API break, an open design choice) are checked first and always go to a builder; the decision is printed as one `triage:` line before any edit. Small localized work stays inline — dispatch buys parallelism, specialization, or context isolation, and costs a session when it buys none. Recon past two quick reads goes to the builder, which traces its own bounded area.
-2. Each builder gets a self-contained brief: `GOAL / REPO / FILES / CONTRACT / VERIFY / TOOLS / UNTOUCHED / DONE WHEN / FACTS / LESSONS` — the checks that prove the job is done (written from your ask and seen failing before any edit), exact gate commands, explicit no-touch list, decisions carried forward from earlier subtasks, and up to ten of your remembered preferences and project notes that match.
+2. Each builder gets a self-contained brief: `GOAL / REPO / FILES / CONTRACT / VERIFY / TOOLS / UNTOUCHED / DONE WHEN / FACTS` — the checks that prove the job is done (written from your ask and seen failing before any edit), exact gate commands, explicit no-touch list, and decisions carried forward from earlier subtasks.
 3. Builders verify their own work and return a structured report that opens with a status (a builder may say `BLOCKED` instead of guessing) and shows each contract check failing before the change. They never commit.
 4. Supervisor reviews the diff (test edits first) and surfaces judgment calls. The decisive check then runs on the path you would use (UI: drives it and checks a screenshot): by a fresh inspector after a builder's work, by the supervisor itself for small inline work.
 5. Small defect → supervisor patches it. Substantial → one delta bounce to the same agent. Still wrong → a fresh Opus builder takes over. No loops.
@@ -246,11 +247,11 @@ Omitting `tools:` inherits everything, but MCP schemas are **deferred**: names o
 
 Boss is markdown only. It has no server, makes no network calls of its own and collects nothing.
 
-- **No scripts, nothing automatic.** Boss sends nothing to its author. What it saves on your machine is listed under Memory below and on the privacy page.
+- **No scripts, nothing automatic.** Boss sends nothing to its author. While it works it keeps notes in the session's temporary scratch folder; the privacy page says what is in them.
 - **Subagents** run inside your Claude Code session, on your own Anthropic account, like any other subagent. They run the commands a task needs (tests, builds, searches) in your repo.
-- **The inspector** runs your app's real entry point (the CLI, localhost requests, playwright-cli if available) against scratch copies of your repo. It runs on your own account like any other subagent.
+- **The inspector** runs your app's real entry point (the CLI, localhost requests, a browser tool if this session already has one) against scratch copies of your repo. It runs on your own account like any other subagent.
 - **Claude models only.** This edition calls no other AI vendor.
-- **Memory.** When you state a standing preference ("keep reports short"), boss saves it to Claude Code's own auto-memory on your machine. It offers a one-line addition to your personal instructions file and writes it only if you say yes. It never stores secrets. The handoff is separate: `/boss:handoff` only prints a checkpoint in chat for you to keep. Boss does not store or read it. Upgrading from 1.21–1.23: delete the `boss-handoff` memory file and its "Boss handoff pending" line from your project's memory folder; boss no longer reads or removes them.
+- **Nothing kept between sessions.** Boss's rules never use Claude's memory. Claude Code's own memory feature is separate and works as you set it: if you ask Claude to remember something, Claude Code may save it. `/boss:handoff` only prints a checkpoint in chat for you to keep; boss does not save it.
 
 ## Requirements
 
@@ -258,14 +259,14 @@ Boss is markdown only. It has no server, makes no network calls of its own and c
 - Access to the models you want in the lanes; edit the `model:` frontmatter in the agent files under `agents/` to match your plan.
 - A Sonnet or Opus main session. Boss's supervisor is your main model; in our tests Haiku as supervisor skipped boss's own rules (it accepted a user's wrong guess about a bug and committed unasked).
 
-The plugin itself has **zero dependencies**: markdown only. Everything else is optional. When a tool is missing, boss degrades to the nearest available check, says so in its report, and suggests what to add.
+The plugin itself has **zero dependencies**: markdown only. Everything else is optional. When a tool is missing, boss degrades to the nearest available check, says so in its report, and names what is missing. You add it yourself if you want it.
 
 <details>
 <summary>Optional tools</summary>
 
 | Tool | Unlocks |
 | ---- | ------- |
-| playwright-cli | driving UI work through the changed interaction |
+| a browser tool Claude can run from the command line | driving UI work through the changed interaction |
 | any prompt-writing skill | copy-paste prompts for other tools on explicit ask |
 
 </details>
