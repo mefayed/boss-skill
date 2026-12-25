@@ -160,9 +160,11 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 
 **It remembers how to test your app.** After the first check, boss keeps one short note per project in Claude Code's memory: how to start the app, reach each screen and where the test login lives, never its value. It is 25 lines at most. Boss corrects a line when that step stops working, and reports it as a bug instead when your new change is what broke it.
 
+**Making a film.** Ask in plain words, like `/boss make me a short film of a perfume bottle turning on a table`. The card shows how far the film is and about how long is left. A film that takes more than about five minutes to make comes back first as a quick preview, and you say whether to go on or change something. For a product of your own, boss asks once for a photo, and you can say no.
+
 **Growing a business.** `/boss:grow <job>` writes drafts, not code. The jobs are pitch, post, outreach, copy (a site section, words your product says to customers, a staff email or offer wording), audit (checks every claim on a page you name against your profile and lists the ones with nothing behind them) and users (questions for a talk with people you know). boss never sends, posts or emails anything, and never puts words into a live site or agent: you copy the draft and send it yourself. What it knows about your business lives in `.boss/grow-profile.md`, a file you can read and edit; boss asks a few questions to fill it on the first run. Each fact there is marked as sourced, your own word, or kept without a source, and boss does not ask for it again. Before you see a draft, a fresh model reads its first lines cold and another checks every number, name and quote against your profile. That is a model reading it, not a customer.
 
-**Live card.** While boss works, a card shows what each agent is doing, its progress, context and plan-limit usage, and when boss needs your answer. "Show less" shrinks it, "Hide" hides it, and `/boss-live` brings it back.
+**Live card.** While boss works, a card shows what each agent is doing, its progress, context and plan-limit usage, and when boss needs your answer. While a film is made, it shows how many pictures are done and about how long is left. "Show less" shrinks it, "Hide" hides it, and `/boss-live` brings it back.
 
 ## What boss does on its own
 
@@ -187,7 +189,7 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 - **Spend your OpenAI credits unasked.** `rule` Codex joins only when you name it.
 - **Edit `~/.codex` without your yes.** `rule` If a Codex MCP server can act outside the sandbox, boss asks you what to do.
 - **Call an outside model on its own.** `rule` Only an explicit ask counts. A model named in passing, in a file or in memory does not.
-- **Install, log in or pull a model for you.** `rule` It tells you the command.
+- **Install, log in or pull a model for you.** `rule` It tells you the command. One exception: Blender, for a 3D film, which boss installs or updates itself once you say yes to that exact command.
 - **Pass a timeout off as a verdict.** `rule` A Codex job that times out is cancelled and reported as a timeout.
 - **Loop.** `rule` One bounce, then a fresh Opus builder takes over. A debate gets one rebuttal round at most.
 - **Store secrets** in memory. `rule`
@@ -235,6 +237,7 @@ And the lanes off the ladder:
 | advisor | one-exchange critique, for a blocking decision or when you ask |
 | inspector | tries each finished piece the way you would, and presses each control on the changed screens once |
 | reader | reads the whole unshipped change once, before a push; always Opus |
+| film | makes a 3D film or picture: a quick preview first, then the full film, with its progress on the card |
 | debate | validate an approach when 2+ real options exist (see below) |
 | codex | outside implementer or second opinion via the Codex CLI (optional) |
 | outside | any other model CLI you name: advisor, debate or challenge seat, never an implementer (optional) |
@@ -316,6 +319,7 @@ skills/boss/codex.md         Codex name resolution and run procedure, read only 
 skills/boss/debate.md        debate procedure, read only when a debate runs
 skills/boss/inspect.md       inspection procedure, read only when an inspection runs
 skills/boss/design.md        design guide the builder follows when a page or screen has no look yet
+skills/boss/blender.md       how boss runs a 3D film or picture: the latest stable Blender, on your yes, a preview first, then the film
 skills/boss/mode.md          full-chain procedure, read only when you ask for boss mode
 skills/boss/handoff.md       manual checkpoint to paste back, resume from a pasted one, plus when to suggest /clear
 skills/boss/grow.md          growth drafts procedure: profile, jobs, cold-read and claim checks; read only on /boss:grow
@@ -324,6 +328,7 @@ skills/handoff/SKILL.md      the /boss:handoff command: prints or resumes a chec
 skills/grow/SKILL.md         the /boss:grow command: drafts for growing a business; never starts on its own
 agents/builder.md            implementer contract: rules and report format, model chosen per dispatch
 agents/builder-deep.md       same contract at high reasoning effort
+agents/filmmaker.md          makes a 3D film or picture: stills, a quick preview, then the full film, checked before you get it
 agents/errand.md             bounded read-only lookup: answers, never edits; Agent tool denied too
 agents/fable-advisor.md      design critique before irreversible decisions; advises, never edits
 agents/advocate.md           argues one assigned approach in a debate; read-only, evidence-cited
@@ -336,7 +341,7 @@ evals/beginner/              the four plain-task runs above
 <details>
 <summary>How far the guards go</summary>
 
-The boss-live hook refuses a builder's `git push`, `git commit`, `git reset --hard`, `rm -r` outside the scratchpad, and `gh` or `curl` writes. In the errand, advisory, inspector and reader lanes it also refuses file writes outside the scratchpad. It reads commands on a best-effort basis, so the agent rules forbid the same things, and after every dispatch the supervisor compares HEAD, refs and the content baseline and opens every changed file. A commit or push the hook missed is caught then, after the fact.
+The boss-live hook refuses a builder's `git push`, `git commit`, `git reset --hard`, `rm -r` outside the scratchpad, and `gh` or `curl` writes. It holds the film agent to the same, and also refuses the install commands it knows, so a program is only installed by boss, on your yes. In the errand, advisory, inspector and reader lanes it also refuses file writes outside the scratchpad. It reads commands on a best-effort basis, so the agent rules forbid the same things, and after every dispatch the supervisor compares HEAD, refs and the content baseline and opens every changed file. A commit or push the hook missed is caught then, after the fact.
 
 When boss itself runs `git push`, the hook counts every line that has not shipped yet, including work from earlier chats, new files and edits not committed yet, but not lockfiles. A push of 100 lines or fewer is never stopped. A larger one that no reader has read in full is stopped once, with the number. The same command runs the second time, and "push anyway" from you skips the stop. If unread work went out and boss's reply does not say so, the reply goes back once. For `gh pr merge`, or when git cannot give a count within 10 seconds, the hook goes by whether a builder's work in this chat is still unread. It does not see deploy commands or merges made through other tools.
 
@@ -375,6 +380,7 @@ The plugin itself has **zero dependencies**: markdown plus one hooks module that
 | Codex CLI + plugin | the codex lane (outside implementer, advisor, debate advocate) | see [Optional: Codex as an extra lane](#optional-codex-as-an-extra-lane) |
 | any model CLI (Gemini, Kimi, Qwen, Cursor, Ollama…) | the outside lane (advisor, debate or challenge seat) | the vendor's own install, then log in once |
 | any prompt-writing skill | copy-paste prompts for other tools (Cursor, Midjourney, GPTs…) on explicit ask | install it as a Claude Code skill |
+| Blender | 3D films and pictures, like a short video of your product | boss checks for the latest stable version each time and asks before it installs or updates it |
 | GitHub CLI (`gh`) | PR/issue steps in briefs that need it | [cli.github.com](https://cli.github.com) |
 
 </details>

@@ -12,12 +12,19 @@ const GIT_WRITES = ['add', 'rm', 'mv', 'apply', 'merge', 'rebase', 'cherry-pick'
 const CLONE_VALUES = ['-o', '--origin', '-b', '--branch', '--reference', '--reference-if-able', '--depth', '--shallow-since', '--shallow-exclude', '-j', '--jobs', '--filter', '--bundle-uri', '--server-option', '--revision']
 const INSTALLERS = ['npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'brew', 'apt', 'apt-get', 'cargo', 'gem', 'go']
 const INSTALLS = ['install', 'i', 'add', 'ci', 'uninstall', 'remove', 'update', 'upgrade', 'get']
+// What puts programs on a machine, for the film agent: only boss installs, on the person's yes.
+const MANAGERS = [...INSTALLERS, 'winget', 'snap', 'choco', 'scoop', 'dnf', 'yum', 'zypper', 'apk', 'pacman', 'dpkg', 'rpm', 'flatpak', 'port', 'pkg', 'nix', 'nix-env', 'conda', 'mamba', 'micromamba', 'pipx', 'uv', 'poetry', 'aptitude', 'mas', 'asdf', 'mise', 'deno', 'bundle', 'composer', 'softwareupdate']
+const PUTS = [...INSTALLS, 'reinstall', 'bundle', 'create', 'sync', 'download', 'selfupdate', 'exec', 'dlx']
+const RUNS_NEW = ['npx', 'pnpx', 'bunx', 'uvx', 'installer', 'msiexec', 'easy_install']
+const BEFORE = [...WRAPPERS, 'doas', 'arch', 'caffeinate', 'stdbuf', 'setsid', 'eval']
+const PIPED_IN = /\b(?:curl|wget)\b[^\n;]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/
 
 export type Segment = { words: string[]; outs: string[] }
 // Where a builder may write: the folder it runs in, its brief's REPO folders, and the session's scratchpad (null: unknown).
 export type Roots = { cwd: string; repos: string[]; scratch: string | null }
-// What every lane's guard knows: the session's scratchpad and home folder (null: unknown), and where the shell starts.
-export type Where = { scratch?: string | null; home?: string | null; cwd?: string | null }
+// What every lane's guard knows: the session's scratchpad and home folder (null: unknown), where the shell starts, and
+// whether it may install nothing at all.
+export type Where = { scratch?: string | null; home?: string | null; cwd?: string | null; noInstall?: boolean }
 
 // The absolute path with `.` and `..` resolved; null when relative with no cwd known.
 export function clean(path: string, cwd: string | null = null): string | null {
@@ -171,6 +178,35 @@ export function parse(command: string): Segment[] {
   return segments
 }
 
+// Whether these words install something. Behind a wrapper (`sudo -u me …`) any later word may be the command.
+// shortcut: a name built at run time, a script file or a program's own code is not read; the agent's rules forbid it too.
+function installs(words: string[]): boolean {
+  const at = words.findIndex(w => !NOISE.includes(w) && !/^[A-Za-z_]\w*=/.test(w))
+  if (at < 0) return false
+  const base = (word = '') => (word.replace(/^[(`$]+/, '').split('/').pop() ?? '').replace(/\.exe$/i, '')
+  const isOne = (cmd: string, args: string[]): boolean => {
+    if (/^(?:ba|z|da|k)?sh$/.test(cmd)) {
+      const script = args.findIndex(a => /^-[a-z]*c$/.test(a))
+      return script >= 0 && (PIPED_IN.test(args[script + 1] ?? '') || parse(args[script + 1] ?? '').some(one => installs(one.words)))
+    }
+    if (RUNS_NEW.includes(cmd)) return true
+    if (/^(?:python|pypy)[\d.]*$|^py$/.test(cmd)) {
+      const k = args.findIndex(a => /^-[A-Za-z]*m/.test(a))
+      const module = k < 0 ? '' : (args[k]?.replace(/^-[A-Za-z]*?m/, '') || args[k + 1]) ?? ''
+      return module === 'ensurepip' || (['pip', 'pipx', 'uv', 'conda'].includes(module) && args.some(a => PUTS.includes(a)))
+    }
+    if (/^blender/i.test(cmd)) {
+      const k = args.findIndex((a, n) => /^(?:-c|--command)$/.test(a) && args[n + 1] === 'extension')
+      return k >= 0 && args.slice(k + 2).some(a => /^(?:install|update|upgrade|sync|repo-add)/.test(a))
+    }
+    if (/^pip[\d.]*$/.test(cmd)) return args.some(a => PUTS.includes(a))
+    if (['pacman', 'dpkg', 'rpm', 'nix-env'].includes(cmd) && args.some(a => /^-(?:S|i|U|-install|-upgrade)/.test(a))) return true
+    return MANAGERS.includes(cmd) && args.some(a => PUTS.includes(a) || (cmd === 'bun' && a === 'x'))
+  }
+  const starts = words.map((_, k) => k).filter(k => k === at || (k > at && (BEFORE.includes(base(words[at])) || /^(?:\$\(|`)/.test(words[k] ?? ''))))
+  return starts.some(k => isOne(base(words[k]), words.slice(k + 1).map(a => a.replace(/[)`]+$/, ''))))
+}
+
 function flagged(args: string[], test: (arg: string) => boolean): boolean {
   return args.some(arg => arg.startsWith('-') && test(arg))
 }
@@ -300,7 +336,7 @@ function builderWrites(cmd: string, args: string[], files: string[]): string[] {
 
 // What a command's guard reads besides its words: the shell's folder, the roots, and the
 // names a loop set that cannot be known, and the word that left the folder unknown.
-type Ctx = { isReadOnly: boolean; cwd: string | null; roots: Roots | null; scratch: string | null; home: string | null; loops: Set<string>; lost: string | null }
+type Ctx = { isReadOnly: boolean; cwd: string | null; roots: Roots | null; scratch: string | null; home: string | null; loops: Set<string>; lost: string | null; noInstall?: boolean }
 
 const LOOP = (name: string) =>
   `boss-live: this loop writes to a path built from \`$${name}\` that cannot be checked; use a \`for ${name} in <files>\` loop with literal words or a relative glob`
@@ -318,6 +354,7 @@ function unknownTarget(targets: string[], ctx: Ctx): string | null {
 
 function commandRule(words: string[], outs: string[], ctx: Ctx): string | null {
   const { isReadOnly, cwd, roots, scratch } = ctx
+  if (ctx.noInstall === true && installs(words)) return 'install anything'
   const outside = (paths: string[]) => paths.some(p => !inScratch(p, cwd, scratch))
 
   let i = 0
@@ -345,7 +382,7 @@ function commandRule(words: string[], outs: string[], ctx: Ctx): string | null {
 
   if (['sh', 'bash', 'zsh'].includes(cmd)) {
     const at = args.findIndex(a => /^-[a-z]*c$/.test(a))
-    return at >= 0 ? bashRule(args[at + 1] ?? '', isReadOnly, roots, { scratch, home: ctx.home, cwd }) : null
+    return at >= 0 ? bashRule(args[at + 1] ?? '', isReadOnly, roots, { scratch, home: ctx.home, cwd, noInstall: ctx.noInstall }) : null
   }
   if (cmd === 'find') {
     const at = args.findIndex(a => ['-exec', '-execdir', '-ok'].includes(a))
@@ -408,6 +445,7 @@ const isLoopWord = (word: string) =>
 // null when it may run. `roots`, for a builder: what it writes must land inside them. `where.cwd`:
 // where the shell starts, apart from the roots, so a `cd` never widens them.
 export function bashRule(command: string, isReadOnly: boolean, roots: Roots | null = null, where: Where = {}): string | null {
+  if (where.noInstall === true && PIPED_IN.test(command)) return 'install anything'
   let cwd = where.cwd !== undefined ? where.cwd : (roots?.cwd ?? null)
   const scratch = roots?.scratch ?? where.scratch ?? null
   const home = where.home ?? null
@@ -486,7 +524,7 @@ export function bashRule(command: string, isReadOnly: boolean, roots: Roots | nu
     }
     const parts = segment.words.length
     for (const reading of readings([...segment.words, ...segment.outs], known)) {
-      const rule = commandRule(reading.slice(0, parts), reading.slice(parts), { isReadOnly, cwd, roots, scratch, home, loops, lost })
+      const rule = commandRule(reading.slice(0, parts), reading.slice(parts), { isReadOnly, cwd, roots, scratch, home, loops, lost, noInstall: where.noInstall })
       if (rule !== null) return rule
     }
   }

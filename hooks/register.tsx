@@ -1,9 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentSpawnResult, EngineInterface, Hook, Register } from 'claude-code'
 
-import type { BossLaneState, BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLiveState } from '../types'
+import type { BossLaneState, BossLiveBoard, BossLiveFilm, BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLiveState } from '../types'
 import { LIGHT_TOOLS, namesMore, outsideRun, readContract, readInspection, readQuestions, readStatus, readTools, sendsOut, short } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
+import { filmFolder, filmWords, isDrawing, isDrawn, isPreviewStop, lookAt, NAME_FOLDER, PICTURES } from './film'
 import { bashRule, clean, inRoots, inScratch, parse, scratchRoot, shipsOf, within, type Roots, type Segment } from './guard'
 import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, HAND_BACK, HANDOFF_FAILED, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, isNoted, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, offersShip, OPEN_NUDGE, OWN_BACK, OWN_BIG, PUSH_UNREAD, REWRITE, overBudget, places, readNow, recall, repoLines, replyProblem, resultText, SAVE_FAILED, SAVE_NOTES, SHIP_ASK, SHIP_UNREAD, SHIPPED_UNREAD, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, TRIAGE_DUE, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
@@ -12,8 +13,8 @@ import { redact } from './redact'
 // version stored, which outlives a reload.
 const live = atom(
   { plugin: 'boss', key: 'live' } as const,
-  { jobs: {}, agents: {}, run: null, proof: null, finished: null, isWaiting: false, inPicker: false, waitingSince: null, questions: [], hadRun: false, task: null },
-  { shape: 'live-8' },
+  { jobs: {}, agents: {}, run: null, proof: null, finished: null, isWaiting: false, inPicker: false, waitingSince: null, questions: [], hadRun: false, task: null, said: null, card: { id: 'work:0', words: '', ask: 0 }, shelf: {}, ask: { count: 0, words: '', isNamed: false } },
+  { shape: 'live-9' },
 )
 const isHidden = atom({ plugin: 'boss', key: 'isHidden' } as const, false)
 const learn = atom({ plugin: 'boss', key: 'learn' } as const, { isBoss: false, asked: false, wroteMemory: false, blocked: false }, { shape: 'learn-1' })
@@ -38,10 +39,11 @@ async function setHidden($: $, value: boolean) {
 }
 
 // Highest first: the band names the first phase any running job is in.
-const PHASES = ['building', 'testing', 'checking the plan', 'looking up']
+const PHASES = ['filming', 'building', 'testing', 'checking the plan', 'looking up']
 const LANES: Record<string, { phase: string; who: string; isReadOnly: boolean }> = {
   builder: { phase: 'building', who: 'builders', isReadOnly: false },
   'builder-deep': { phase: 'building', who: 'builders', isReadOnly: false },
+  filmmaker: { phase: 'filming', who: 'film makers', isReadOnly: false },
   inspector: { phase: 'testing', who: 'inspectors', isReadOnly: true },
   reader: { phase: 'testing', who: 'readers', isReadOnly: true },
   'fable-advisor': { phase: 'checking the plan', who: 'plan advisors', isReadOnly: true },
@@ -97,6 +99,7 @@ const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '�
 const ROLE: Record<string, string> = {
   builder: 'Builder',
   'builder-deep': 'Builder',
+  filmmaker: 'Filmmaker',
   inspector: 'Inspector',
   reader: 'Reader',
   'fable-advisor': 'Plan critic',
@@ -108,6 +111,7 @@ const ROLE: Record<string, string> = {
   command: 'Background command',
 }
 const MOOD: Record<string, string> = {
+  filming: 'Making your film',
   building: 'Building',
   testing: 'Testing',
   'checking the plan': 'Reviewing the plan',
@@ -179,22 +183,25 @@ const doing = new Map<string, { what: string; at: number; counts?: string }>()
 const seenCounts = new Set<number>()
 // Files edited this run, only to count them.
 let edited = new Set<string>()
-// Files the builders edited this run, and those the last pass proved: an edit to one
+// Files the builders edited this run, each with its agent, and those the last pass proved: an edit to one
 // of them before a new run makes that proof stale. Paths stay here, never drawn.
-let built = new Set<string>()
+let built = new Map<string, string>()
 // Builders whose last report was BLOCKED or NEEDS_CONTEXT: waking one clears the card's
 // "stuck" only when no other builder is still stuck.
 let blockedBuilders = new Set<string>()
 // Proven paths with their modified time at the pass (null when unknown).
 let proved: Map<string, number | null> | null = null
 let isProofStale = false
+// The board that pass was for.
+let provedOn = ''
 // Boss agents waiting on a permission prompt, by agent id: the tool asked for.
 const asking = new Map<string, string>()
 // The last call of each quiet agent already told about: one toast per quiet spell.
 const toldQuiet = new Map<string, number>()
 const QUIET_MS = 3 * 60_000
 // The right-now phrase on the card, and when it took the place, so it holds 1.5s.
-let shown: { text: string; at: number } | null = null
+// `isByFilm`: it is about a film's making, so it goes at once when no film is.
+let shown: { text: string; at: number; isFilm: boolean; isAct: boolean; isByFilm: boolean } | null = null
 const HOLD_MS = 1500
 // The order of the main turn's start and the person's last message: an ask whose
 // turn began before the person answered is already answered.
@@ -213,15 +220,16 @@ const typedOver = new Map<string, string>()
 let asked: { text: string; shows?: Promise<boolean> } | null = null
 // What they picked or pressed since that message, oldest first: no message of theirs carries it.
 let answers: string[] = []
+// Their last word (a message or a picked answer) no turn has ended on yet: whether it asked, and the previews that waited
+// then. `didWork`: the main turn since did something for them.
+let word: { isQuestion: boolean; previews: string[] } | null = null
+let didWork = false
 // When the last PASS a new ask cleared from the card came: the builds before it stay proven.
 let passedAt = -1
 // What was hidden since, by value, until "show it" or two more messages of the person's.
 let hidden: { secrets: Map<string, string>; turns: number } | null = null
 const JUDGE = 'Read the message a person typed. Answer SHOW only if it clearly asks to see the value of a secret of the kind named, else HIDE. One word.'
 const REVEAL = /^\s*(?:show(?: me)?(?: it| them| the \w+(?: \w+)?)?|unhide(?: it| them)?)[\s.!]*$/i
-// The person's words after the /boss that started this run: the card's task; null, the brief's GOAL.
-// shortcut: kept in memory, so a reload falls back to the GOAL; move it into `live` if that matters.
-let said: string | null = null
 // The person's own words for the card: text outside a pasted block, wrappers and tags removed;
 // a request that is only a paste shows the paste's first line.
 const PASTE = /<pasted_content[^>]*>([\s\S]*?)<\/pasted_content[^>]*>/g
@@ -309,7 +317,7 @@ async function readRepos($: $, brief: string, label?: 'PARTS'): Promise<string[]
 const STEPS = ['Plan', 'Build', 'Check', 'Done']
 // The step a job works on, from what it does: a read-only Codex or outside model reviews the work.
 function stepOf(job: BossLiveJob): number {
-  if (job.phase === 'building') return 1
+  if (job.phase === 'building' || job.phase === 'filming') return 1
   if (job.phase === 'testing' || job.lane === 'codex' || job.lane === 'local' || job.lane === 'outside') return 2
   return 0
 }
@@ -368,6 +376,7 @@ function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 const TONE: Record<string, string> = {
+  filming: 'claude',
   building: 'claude',
   testing: 'suggestion',
   'checking the plan': 'planMode',
@@ -388,7 +397,8 @@ function shortModel(model: string | undefined): string {
   return /haiku|sonnet|opus|fable/.exec(model ?? '')?.[0] ?? model ?? 'agent'
 }
 
-const isBuilder = (lane: BossLiveLane) => lane === 'builder' || lane === 'builder-deep'
+// The film agent is a builder in every rule: its brief, its limits, its report and the check it is owed.
+const isBuilder = (lane: BossLiveLane) => lane === 'builder' || lane === 'builder-deep' || lane === 'filmmaker'
 const sends = (lane: BossLiveLane) => isBuilder(lane) || lane === 'errand'
 
 // The model a person's message names for its task, and how many agents; null when none, asked about, a
@@ -477,7 +487,9 @@ async function isProjectRead($: $, e: { tool: unknown; command?: unknown }): Pro
 async function owedBuilders($: $): Promise<string[]> {
   const { agents } = await read($, live)
   const all = Object.entries(agents)
-  return all.filter(([, a]) => isBuilder(a.lane) && a.endedAt !== undefined && a.stopped !== true && !all.some(([, b]) => b.lane === 'inspector' && b.startedAt >= a.startedAt)).map(([id]) => id)
+  // A film has had one only when the inspector was sent for it, not for work done beside it.
+  const isFor = (id: string, a: BossLiveJob, b: BossLiveJob) => b.lane === 'inspector' && b.startedAt >= a.startedAt && (a.lane === 'filmmaker' ? b.boards?.includes(id) === true : b.boards?.every(one => agents[one]?.lane === 'filmmaker') !== true)
+  return all.filter(([id, a]) => isBuilder(a.lane) && a.endedAt !== undefined && a.stopped !== true && a.isMidway !== true && !all.some(([, b]) => isFor(id, a, b))).map(([id]) => id)
 }
 // Each owed builder is told once.
 async function builderBack($: $, told: Set<string>): Promise<string[]> {
@@ -489,20 +501,26 @@ async function builderBack($: $, told: Set<string>): Promise<string[]> {
 // What no inspector has passed and no reply has said so: each builder's change, a NOT CHECKED or FAIL verdict, and
 // boss's own change past the inline limit, by id. `text` that says NOT CHECKED, FAIL or not tried settles what is due so far.
 async function stillDue($: $, text: string, sent: Set<string>): Promise<string[]> {
-  const { proof, agents } = await read($, live)
-  // A builder is proven only by a verdict that came after it, never by an inspector merely starting.
-  const doneAt = Math.max(passedAt, proof?.verdict != null ? (proof.doneAt ?? -1) : -1)
+  const s = await read($, live)
+  const { agents } = s
+  const proof = workProof(s)
+  // A builder is proven only by a verdict that came after it, never by an inspector merely starting, and only by one on
+  // its own board while that is kept.
+  const cameAt = (one: BossLiveProof | null | undefined) => (one?.verdict != null ? (one.doneAt ?? -1) : -1)
+  const doneAt = Math.max(passedAt, isFilmBoard(s, s.card.id) ? -1 : cameAt(s.proof))
+  const verdictFor = (id: string, a: BossLiveJob) => (a.lane === 'filmmaker' ? cameAt(boardOf(s, id)?.proof) : hasFilm(s) && a.board !== undefined && s.shelf[a.board] !== undefined ? cameAt(s.shelf[a.board]?.proof) : doneAt)
   const open = Object.entries(agents)
-    .filter(([id, a]) => isBuilder(a.lane) && a.endedAt !== undefined && a.stopped !== true && !sent.has(id) && doneAt < a.endedAt)
+    .filter(([id, a]) => isBuilder(a.lane) && a.endedAt !== undefined && a.stopped !== true && a.isMidway !== true && !sent.has(id) && verdictFor(id, a) < a.endedAt)
     .map(([id]) => id)
   // A stored NOT CHECKED or FAIL verdict counts once, keyed by when it came, so later chat turns are never nagged.
-  const verdict = proof?.verdict === 'NOT CHECKED' || proof?.verdict === 'FAIL' ? `verdict:${proof.doneAt}` : null
+  const verdicts = [s.proof, ...Object.values(s.shelf).filter(board => hasFilm(s) && board.ask === s.ask.count).map(board => board.proof)].filter(one => one?.verdict === 'NOT CHECKED' || one?.verdict === 'FAIL')
   // The verdict alone is also settled by its own plain report: a passed test naming what did not run, or a fail left open.
-  if (verdict !== null && (proof?.verdict === 'FAIL' ? /still failing/i : /I didn['’]t check/i).test(text)) {
-    sent.add(verdict)
-    if (isOwnDue(proof, sent) && (proof?.doneAt ?? -1) >= ownWork.changedAt) sent.add(ownWork.key)
+  for (const one of verdicts) {
+    if (!(one?.verdict === 'FAIL' ? /still failing/i : /I didn['’]t check/i).test(text)) continue
+    sent.add(`verdict:${one?.doneAt}`)
+    if (one === proof && isOwnDue(proof, sent) && (proof?.doneAt ?? -1) >= ownWork.changedAt) sent.add(ownWork.key)
   }
-  const due = [...open, ...(verdict !== null && !sent.has(verdict) ? [verdict] : []), ...(isOwnDue(proof, sent) ? [ownWork.key] : [])]
+  const due = [...open, ...verdicts.map(one => `verdict:${one?.doneAt}`).filter(key => !sent.has(key)), ...(isOwnDue(proof, sent) ? [ownWork.key] : [])]
   if (!saysUnproven(text)) return due
   due.forEach(id => sent.add(id))
   return []
@@ -510,8 +528,8 @@ async function stillDue($: $, text: string, sent: Set<string>): Promise<string[]
 // A final reply, no agent running and nothing asked, with something still due: sent back once for each.
 async function unproven($: $, answer: string, asked: boolean, sent: Set<string>): Promise<string | null> {
   const due = await stillDue($, answer, sent)
-  // A background command is no agent: it never stands in for the inspector.
-  if (Object.values((await read($, live)).jobs).some(job => job.lane !== 'command') || QUESTION.test(withoutCode(answer))) return null
+  // A background command is no agent: it never stands in for the inspector. Nor does a film being made beside this work.
+  if (Object.values((await read($, live)).jobs).some(job => job.lane !== 'command' && job.lane !== 'filmmaker') || QUESTION.test(withoutCode(answer))) return null
   // A picker answered earlier in the turn excuses no reply about boss's own change; a reply that asks does.
   const now = due.filter(id => (id === ownWork.key ? !asksPerson(answer) && !ownWork.isParked : !asked))
   if (now.length === 0) return null
@@ -532,6 +550,11 @@ set -- . ${NO_LOCKS}
 tracked=$(git -c diff.autoRefreshIndex=false diff --no-ext-diff --numstat "$base" -- "$@") || exit 1
 echo "$top"
 { printf '%s\n' "$tracked"; git ls-files -o --exclude-standard -z -- "$@" | xargs -0 grep -hIc '' --; } | awk '{ n += $1 + $2 } END { print n + 0 }'
+`
+// The same files by name, each ended by a zero byte, the repo's folder first; new files only when $2 is set.
+const NAME_UNSHIPPED = `adding=$2${COUNT_UNSHIPPED.slice(0, COUNT_UNSHIPPED.indexOf('tracked='))}` + String.raw`printf '%s\0' "$top"
+git -c diff.autoRefreshIndex=false diff --no-ext-diff --name-only -z "$base" -- "$@" || exit 1
+test -z "$adding" || git ls-files -o --exclude-standard -z -- "$@"
 `
 const FREE_LINES = 100
 // Null when git cannot say, or takes too long.
@@ -750,6 +773,13 @@ let agentWrites = 0
 let agentWriteSeq = 0
 const FREE_FILES = 3
 
+const isFilmBoard = (s: BossLiveState, id: string) => s.agents[id]?.lane === 'filmmaker'
+const boardOf = (s: BossLiveState, id: string): BossLiveBoard | undefined => (id === s.card.id ? { proof: s.proof, task: s.task, said: s.said, words: s.card.words, ask: s.card.ask } : s.shelf[id])
+// What was proven of all work that is no film: the card's, else the last pass set beside it.
+function workProof(s: BossLiveState): BossLiveProof | null {
+  if (!isFilmBoard(s, s.card.id)) return s.proof
+  return Object.entries(s.shelf).filter(([id, board]) => !isFilmBoard(s, id) && board.proof?.verdict === 'PASS').map(([, board]) => board.proof).sort((a, b) => (b?.doneAt ?? 0) - (a?.doneAt ?? 0))[0] ?? null
+}
 const lastPass = (proof: BossLiveProof | null) => Math.max(passedAt, proof?.verdict === 'PASS' ? (proof.doneAt ?? -1) : -1)
 // Past the inline limit with no inspector PASS since the last edit, and not yet said or sent back.
 function isOwnDue(proof: BossLiveProof | null, sent: Set<string>): boolean {
@@ -912,14 +942,15 @@ async function watchOwn($: $, e: { tool: unknown; command?: unknown }, target: s
     const now = await measure($, task, 'after', whose, whose === 'all' || whose === 'none' ? '' : names, folders)
     if (now !== null) Object.assign(task, { files: now.files, lines: now.lines })
     // An edit that could not be measured still cancels the PASS that came before it.
-    const isUnseen = (now === null || now.isUnread) && !isDenied && whose !== 'none' && lastPass((await read($, live)).proof) >= task.changedAt && (await mayEdit($, command, target))
+    const isUnseen = (now === null || now.isUnread) && !isDenied && whose !== 'none' && lastPass(workProof(await read($, live))) >= task.changedAt && (await mayEdit($, command, target))
     if (now?.isChanged === true || isUnseen) {
       task.changedAt = await $.clock.now()
       // What was said, sent back or refused covered the work until here.
       task.key = `own:${++ownSeq}`
       task.isParked = false
+      await takeOver($, target === null)
       // Fixed after a FAIL: another inspector's pass may replace it.
-      await update($, live, s => (s.proof?.verdict === 'FAIL' ? { ...s, proof: { ...s.proof, mayReplace: true } } : s))
+      await update($, live, freeFails)
     }
     if (isDenied || task.isInline) return []
     const told: string[] = []
@@ -947,24 +978,37 @@ async function hasTriage($: $, ask: string): Promise<boolean> {
 
 // What a push or merge from `repo` (null: not known) would send out unread since its last one: builds (Codex's too)
 // that ended after the last full read, and the latest reader when it did not open every part.
-async function unread($: $, repo: string | null, shippedAt: number) {
+// Whether files a push from `folder` would send were changed in the repo between the two times. Unsure is yes. `isAdding`:
+// the same command adds new files first.
+async function sentSince($: $, folder: string | null, since: number, until: number, isAdding: boolean): Promise<boolean> {
+  if (folder === null) return true
+  const ran = await $.process.run(['sh', '-c', NAME_UNSHIPPED, 'sh', folder, isAdding ? '1' : ''], { timeoutMs: 10_000 }).catch(() => null)
+  const [top = '', ...files] = ran?.exitCode === 0 ? ran.stdout.split('\0').filter(one => one !== '') : []
+  if (!top.startsWith('/') || files.length > 2000) return true
+  const times = await Promise.all(files.map(file => modifiedAt($, `${top}/${file}`)))
+  return times.some(at => at !== null && at > since && at <= until)
+}
+async function unread($: $, repo: string | null, shippedAt: number, isAdding = false) {
   // An agent whose brief named other repos has no part in this one.
   const all = Object.entries((await read($, live)).agents).filter(([, a]) => repo === null || a.repos === undefined || a.repos.some(one => within(repo, one) || within(one, repo)))
   const isFull = (a: BossLiveJob) => a.endedAt !== undefined && a.stopped !== true && (a.parts?.length ?? 0) > 0 && a.opened?.length === a.parts?.length
   const readers = all.filter(([, a]) => a.lane === 'reader')
   const readAt = Math.max(shippedAt, ...readers.filter(([, a]) => isFull(a)).map(([, a]) => a.partsAt ?? 0))
-  const builds = all.filter(([, a]) => (isBuilder(a.lane) || (a.lane === 'codex' && a.phase === 'building')) && (a.endedAt ?? -1) > readAt).map(([id]) => id)
+  const ended = all.filter(([, a]) => (isBuilder(a.lane) || (a.lane === 'codex' && a.phase === 'building')) && (a.endedAt ?? -1) > readAt)
+  // A film agent works outside the repo but for the film it lands: a build only when that is among what goes out.
+  const isBuild = await Promise.all(ended.map(([, a]) => a.lane !== 'filmmaker' || sentSince($, repo, Math.max(readAt, a.firstAt ?? a.startedAt), a.endedAt ?? 0, isAdding)))
+  const builds = ended.filter((_, k) => isBuild[k]).map(([id]) => id)
   const latest = readers.filter(([, a]) => a.startedAt > shippedAt).sort(([, a], [, b]) => a.startedAt - b.startedAt).at(-1)
   const open = latest === undefined || isFull(latest[1]) ? null : { id: latest[0], left: (latest[1].parts?.length ?? 0) - (latest[1].opened?.length ?? 0) }
   return { builds, open, wasRead: readAt > shippedAt }
 }
 
 // One push or merge: what its refusal is owed for (`due`, by id), the size when counted, and whether it goes out unread.
-async function shipment($: $, ship: { folder: string | null; isPush: boolean }) {
+async function shipment($: $, ship: { folder: string | null; isPush: boolean }, isAdding: boolean) {
   const size = ship.isPush && ship.folder !== null ? await unshipped($, ship.folder) : null
   const repo = size?.repo ?? ship.folder
   const at = await read($, ships)
-  const { builds, open, wasRead } = await unread($, repo, repo === null ? Math.max(-1, ...Object.values(at)) : (at[repo] ?? -1))
+  const { builds, open, wasRead } = await unread($, repo, repo === null ? Math.max(-1, ...Object.values(at)) : (at[repo] ?? -1), isAdding)
   const isDue = size === null ? builds.length > 0 || open !== null : size.lines > FREE_LINES && (!wasRead || builds.length > 0)
   const ids = [...(size === null ? [] : [`push:${repo}`]), ...builds, ...(open === null ? [] : [open.id])]
   return { repo, lines: size?.lines ?? null, builds, left: open?.left ?? 0, due: isDue ? ids : [], isUnread: isDue && !wasRead && (size !== null || builds.length > 0) }
@@ -1026,9 +1070,105 @@ async function agentLane($: $, agentId: string): Promise<BossLiveLane | undefine
   }
 }
 
-async function addJob($: $, id: string, job: BossLiveJob, goal: string | null = null) {
+// One job changed where it is kept: on the card, and in the list a resumed agent is known by.
+function withJob(s: BossLiveState, id: string, change: (job: BossLiveJob) => BossLiveJob): BossLiveState {
+  const known = s.agents[id]
+  if (known === undefined) return s
+  const next = change(known)
+  return { ...s, agents: { ...s.agents, [id]: next }, jobs: s.jobs[id] === undefined ? s.jobs : { ...s.jobs, [id]: next } }
+}
+const changeJob = ($: $, id: string, change: (job: BossLiveJob) => BossLiveJob) => update($, live, s => withJob(s, id, change))
+
+const FILM_MS = 5000
+// How long a film agent whose turn is over may wait with no picture coming and nothing of its own running.
+const FILM_IDLE_MS = 2 * 60_000
+let filmPoll: { cancel: () => void } | null = null
+// When each waiting film was first seen with nothing coming.
+const idleSince = new Map<string, number>()
+// Film agents whose commands or files named their folder, and those already told to.
+const filmNamed = new Set<string>()
+const filmTold = new Set<string>()
+let filmSeq = 0
+const look = ($: $, job: BossLiveJob) => (job.film === undefined ? null : lookAt($, job.film, job.film.from ?? job.startedAt))
+const isFilming = async ($: $, job: BossLiveJob, now: number) => job.film !== undefined && isDrawing(await look($, job), job.film, now)
+// Whether a film agent whose turn just ended with no report goes on: it waits for work of its own, or for a render it started.
+async function isUnfinished($: $, id: string, job: BossLiveJob): Promise<boolean> {
+  if (await isFilming($, job, await $.clock.now())) return true
+  const seen = await look($, job)
+  if (job.film?.from !== undefined && (seen === null || seen.done !== seen.total)) return true
+  return (await $.agent.list().catch(() => [])).some(one => one.id === id && one.status === 'waiting')
+}
+// Ends a film nobody is making any more, the card hidden or not; its count is read as the card draws.
+function armFilms($: $) {
+  if (filmPoll === null) filmPoll = $.clock.every(FILM_MS, () => void pollFilms($).catch(() => undefined))
+}
+async function pollFilms($: $) {
+  const waiting = Object.entries((await read($, live)).jobs).filter(([, job]) => job.isMidway === true)
+  if (waiting.length === 0) {
+    filmPoll?.cancel()
+    filmPoll = null
+    idleSince.clear()
+    return
+  }
+  const agents = await $.agent.list().catch(() => [])
+  const now = await $.clock.now()
+  for (const [id, job] of waiting) {
+    const status = agents.find(one => one.id === id)?.status
+    const seen = await look($, job)
+    const isAlive = status === 'waiting' || status === 'running' || (status === 'completed' && seen === null ? false : await isFilming($, job, now))
+    if (isAlive) idleSince.delete(id)
+    else if (!idleSince.has(id)) idleSince.set(id, now)
+    const idle = now - (idleSince.get(id) ?? now)
+    // Claude Code calls it finished, and no picture says otherwise: over, though its last words were no report.
+    if (status === 'completed' && (seen === null || seen.done === seen.total) && idle >= FILM_MS) {
+      idleSince.delete(id)
+      await endJob($, id, '', { timer: true })
+    } else if (status === 'killed' || status === 'failed' || idle >= FILM_IDLE_MS) {
+      idleSince.delete(id)
+      await endJob($, id, '', { stopped: true, timer: true })
+    }
+  }
+}
+// A command that only waits for pictures or counts them, run in the background or not.
+const isWait = (command: string) => steps(command.replace(/\bkill\s+-0\b/g, 'test')).every(one => isRead(one) || /^(?:for|done|fi|wait|esac|\[\[|pgrep|ps|lsof|jobs|ffprobe)$/.test(one.words[0] ?? ''))
+// A command that draws the film: a step that starts the 3D program on a script or a scene, or a script named for drawing.
+// What waits, checks, joins or measures only names those, so each step is judged by what it runs.
+const WRAPS = /^(?:\w+=.*|nohup|env|time|nice|exec|command|caffeinate|setsid|timeout|-\S*|\d+\w?)$/
+const isRender = (command: string): boolean =>
+  steps(command).some(({ words: all }) => {
+    const words = all.map(one => one.replace(/^\(+/, '')).filter(one => one !== '')
+    const at = words.findIndex(one => !WRAPS.test(one))
+    const [head = '', ...args] = at < 0 ? [] : words.slice(at)
+    const inner = /(?:^|\/)(?:ba|z|da)?sh$/.test(head) ? args[args.findIndex(one => /^-\w*c$/.test(one)) + 1] : undefined
+    if (inner !== undefined && args.some(one => /^-\w*c$/.test(one))) return isRender(inner)
+    if (/(?:^|\/)blender(?:\.exe)?$/i.test(head) || head.startsWith('$')) return args.some(one => /^(?:-P|--python|-a|--render-anim|-f|--render-frame)$/.test(one))
+    const script = /(?:^|\/)(?:python[\d.]*|node|(?:ba|z|da)?sh)$/.test(head) ? (args.find(one => !one.startsWith('-')) ?? '') : /[./]/.test(head) ? head : ''
+    const name = script.split('/').pop() ?? ''
+    return /render|draw/i.test(name) && !/check|count|measure|probe|test|verify|wait|watch/i.test(name)
+  })
+// The film's numbered pictures read into a film file.
+const isJoin = (command: string) => /\bffmpeg\b[\s\S]*\s-i\s+(?:"[^"]*(?:%\d*d|\*)|'[^']*(?:%\d*d|\*)|[^\s"']*(?:%\d*d|\*))/.test(command) && !/preview|-f\s+null\b/i.test(command)
+// Started by the tool or by a lone `&`, never one inside a quote or a here-document (a script being written).
+const inBackground = (e: { command: string }) =>
+  (e as { run_in_background?: unknown }).run_in_background === true ||
+  /(?:^|[^&>|<])&(?![&>])/.test(e.command.replace(/<<-?\s*["']?(\w+)["']?[\s\S]*?\n\s*\1(?=\s|$)/g, '').replace(/"[^"]*"|'[^']*'/g, ''))
+// What a film agent's own command did to its pictures: started a render, stopped it, or cleared them.
+async function followFilm($: $, id: string, film: BossLiveFilm, e: { command: string }, result: unknown, calledAt: number) {
+  const isLaunch = (inBackground(e) || typeof (result as { backgroundTaskId?: unknown } | undefined)?.backgroundTaskId === 'string') && isRender(e.command)
+  const isStop = /\b(?:p?kill|killall|taskkill|Stop-Process)\b(?!\s+-0)/.test(e.command)
+  const isCleared = film.dir !== null && /\brm\b/.test(e.command) && e.command.includes(film.dir.split('/').pop() ?? film.dir)
+  if (!isLaunch && !isStop && !isCleared) return
+  const now = await $.clock.now()
+  await changeJob($, id, job => ({ ...job, film: { dir: film.dir, ...(isLaunch ? { from: calledAt } : isStop ? { ...film, stoppedAt: now } : {}) } }))
+}
+
+async function addJob($: $, id: string, started: BossLiveJob, goal: string | null = null) {
   let isNewRun = false
-  await update($, live, s => {
+  await update($, live, was => {
+    // An agent has its board by now; a job of another kind gets one here.
+    const placed = started.board !== undefined || started.lane === 'command' ? { s: was, board: was.card.id } : place(was, started.lane)
+    const s = placed.s
+    const job = { ...started, board: started.board !== undefined && boardOf(s, started.board) !== undefined ? started.board : placed.board, firstAt: started.firstAt ?? started.startedAt }
     // A proof still open means the same run goes on (build, review, then the inspector).
     // So does a start within two minutes of the last finish (a local model, then the builder),
     // and a builder of this session woken again (boss's bounce). A background command always joins the last run.
@@ -1050,12 +1190,13 @@ async function addJob($: $, id: string, job: BossLiveJob, goal: string | null = 
       run: { startedAt: run?.startedAt ?? job.startedAt, count: (run?.count ?? 0) + (isCounted ? 0 : 1) },
       hadRun: true,
       // A builder's GOAL names the run from then on (the next unit of a queue).
-      task: goal ?? (isNewRun ? null : s.task),
+      ...(job.board !== s.card.id && goal !== null ? { shelf: withBoard(s, job.board, () => ({ task: goal })).shelf } : {}),
+      task: job.board !== s.card.id ? s.task : (goal ?? (isNewRun && !isWokenBuilder && !hasFilm(s) ? null : s.task)),
     }
   })
   if (isNewRun) {
     edited = new Set()
-    built = new Set()
+    built = new Map()
     blockedBuilders = new Set()
     proved = null
     isProofStale = false
@@ -1127,35 +1268,191 @@ function withReport(proof: BossLiveProof | null, lane: BossLiveLane, answer: str
   return { ...base, test: base.test ?? test, verdict, by: id, mayReplace: false, doneAt: now, checks }
 }
 
+// A film whose preview waits for the person: its agent's turn is over, the film still to come.
+const isParked = (s: BossLiveState, id: string) => s.agents[id]?.isMidway === true && s.jobs[id] === undefined && s.agents[id]?.isDropped !== true
+// Agents at work on a board.
+const isLive = (s: BossLiveState, id: string) => Object.values(s.jobs).some(job => job.lane !== 'command' && (job.board === id || job.boards?.includes(id) === true))
+const isOver = (proof: BossLiveProof | null) => proof === null || proof.verdict === 'PASS'
+
+const hasFilm = (s: BossLiveState) => Object.keys(s.agents).some(id => isFilmBoard(s, id))
+// Another board takes the card. The one it had is kept while an agent may come back to it.
+function show(s: BossLiveState, id: string): BossLiveState {
+  const board = s.shelf[id]
+  if (id === s.card.id || board === undefined) return s
+  const { [id]: _, ...rest } = s.shelf
+  const used = new Set(Object.values(s.agents).flatMap(job => [job.board, ...(job.boards ?? [])]))
+  const last = { proof: s.proof, task: s.task, said: s.said, words: s.card.words, ask: s.card.ask }
+  const shelf = Object.fromEntries(Object.entries({ ...rest, [s.card.id]: last }).filter(([one, kept]) => used.has(one) || kept.ask === s.ask.count))
+  return { ...s, shelf, card: { id, words: board.words, ask: board.ask }, proof: board.proof, task: board.task, said: board.said }
+}
+// A board changed wherever it lies.
+function withBoard(s: BossLiveState, id: string, change: (board: BossLiveBoard) => Partial<BossLiveBoard>): BossLiveState {
+  const was = boardOf(s, id)
+  if (was === undefined) return s
+  const board = { ...was, ...change(was) }
+  if (id !== s.card.id) return { ...s, shelf: { ...s.shelf, [id]: board } }
+  return { ...s, card: { id, words: board.words, ask: board.ask }, proof: board.proof, task: board.task, said: board.said }
+}
+const withProof = (s: BossLiveState, id: string, change: (proof: BossLiveProof | null) => BossLiveProof | null) => withBoard(s, id, board => ({ proof: change(board.proof) }))
+// A counted edit came: after a FAIL another inspector's pass may replace it.
+const freeFails = (s: BossLiveState): BossLiveState =>
+  [s.card.id, ...Object.keys(s.shelf)].reduce((all, id) => (boardOf(all, id)?.proof?.verdict === 'FAIL' ? withProof(all, id, proof => proof && { ...proof, mayReplace: true }) : all), s)
+// A new board with nothing proven on it.
+function addBoard(s: BossLiveState, own: Partial<BossLiveBoard> = {}): { s: BossLiveState; board: string } {
+  let board = `work:${s.ask.count}`
+  while (boardOf(s, board) !== undefined) board += '+'
+  return { s: { ...s, shelf: { ...s.shelf, [board]: { proof: null, task: null, said: null, words: s.ask.words, ask: s.ask.count, ...own } } }, board }
+}
+// The board of all work but films for the person's last ask, made when there is none.
+function workBoard(s: BossLiveState): { s: BossLiveState; board: string } {
+  const board = `work:${s.ask.count}`
+  return boardOf(s, board) !== undefined ? { s, board } : addBoard(s, { said: s.ask.isNamed ? s.ask.words : null })
+}
+// A board with nothing on it takes the card.
+function clear(s: BossLiveState): BossLiveState {
+  const made = addBoard(s)
+  return { ...show(made.s, made.board), finished: null }
+}
+// How much of one line of a board's words a brief repeats at most, 0 to 1; its folders say nothing of that.
+function likeness(brief: string, lines: string): number {
+  return Math.max(...lines.split('\n').map(line => lineLike(brief, line)))
+}
+function lineLike(brief: string, own: string): number {
+  const text = brief.replace(/^\s*(?:REPO|SCRATCH|BASELINE|ACCESS)\b.*$/gm, '').toLowerCase()
+  const words = [...new Set(own.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? [])]
+  return words.length === 0 ? 0 : words.filter(one => text.includes(one)).length / words.length
+}
+// The boards an inspector tries: of all that is finished and not passed, those its brief repeats the most of. A film still
+// being made is never one.
+function triedBy(s: BossLiveState, brief: string): { s: BossLiveState; boards: string[] } {
+  if (!hasFilm(s)) return { s, boards: [s.card.id] }
+  // Work no agent built has a board of its own, the inspector's ASK its task.
+  const alone = () => {
+    const ask = ownWords(/^\s*ASK\s*:\s*(\S.*)$/im.exec(brief)?.[1] ?? '')
+    const made = addBoard(s, ask === '' ? {} : { task: short(ask, 200), words: short(ask, 200) })
+    return { s: made.s, boards: [made.board] }
+  }
+  const isMade = (id: string) => isFilmBoard(s, id) && (s.jobs[id] !== undefined || s.agents[id]?.isMidway === true)
+  const all = [s.card.id, ...Object.keys(s.shelf)].map(id => ({ id, like: likeness(brief, boardOf(s, id)?.words ?? ''), proof: boardOf(s, id)?.proof ?? null }))
+  const best = Math.max(...all.map(one => one.like))
+  // Words of none of them, nor of the last ask: the work on the card, else a film that is finished.
+  if (best < 0.5 && likeness(brief, s.ask.words) < 0.5) {
+    const one = all.find(({ id, proof }) => !isMade(id) && proof !== null && (id === s.card.id || isFilmBoard(s, id)))
+    return one === undefined ? alone() : { s, boards: [one.id] }
+  }
+  const like = all.filter(one => best >= 0.5 && one.like === best && one.proof !== null && !isMade(one.id))
+  const open = like.filter(one => one.proof?.verdict !== 'PASS')
+  const boards = (open.length > 0 ? open : like).map(one => one.id)
+  return boards.length === 0 ? alone() : { s, boards }
+}
+// Where a new agent works, the card turned to it. No film: always the board on the card. Work for a newer ask takes the
+// card from a film; a builder of the same ask leaves it there.
+function place(s: BossLiveState, lane: BossLiveLane, brief = ''): { s: BossLiveState; board: string; boards?: string[] } {
+  if (lane === 'inspector') {
+    const tried = triedBy(s, brief)
+    return { s: show(tried.s, tried.boards[0] ?? s.card.id), board: tried.boards[0] ?? s.card.id, boards: tried.boards }
+  }
+  const isNewer = s.card.ask !== s.ask.count
+  if (!isFilmBoard(s, s.card.id) || (!isNewer && !isBuilder(lane))) return { s, board: s.card.id }
+  const made = workBoard(s)
+  return { s: !isNewer && isLive(s, s.card.id) ? made.s : show(made.s, made.board), board: made.board }
+}
+// What a builder is known by: the person's words, its goal and its test.
+const wordsOf = (s: BossLiveState, brief: string) => [s.ask.words, readGoal(brief), readContract(brief).test].filter(line => line !== null && line !== '').join('\n')
+// A film agent's own board, on the card unless other work is at it.
+function placeFilm(s: BossLiveState, id: string, brief: string): BossLiveState {
+  const board = { proof: withBrief(null, brief), task: readGoal(brief), said: s.ask.isNamed ? s.ask.words : null, words: wordsOf(s, brief), ask: s.ask.count }
+  const next = { ...s, shelf: { ...s.shelf, [id]: board } }
+  const isKept = isLive(s, s.card.id) && (!isFilmBoard(s, s.card.id) || s.card.ask === s.ask.count)
+  return isKept ? next : show(next, id)
+}
+// Whether a board shares an ask with the one on the card.
+const isOneAsk = (s: BossLiveState, id: string) => {
+  const lines = s.card.words.split('\n')
+  return boardOf(s, id)?.words.split('\n').some(line => lines.includes(line)) === true
+}
+// The card goes to what still runs, then to a preview that waits. With boss's turn over, also to a film that ended in the
+// time of this ask. Work that was all there is stays.
+function settle(s: BossLiveState, isTurnOver: boolean): BossLiveState {
+  const { id: front } = s.card
+  if (!hasFilm(s) || isLive(s, front)) return s
+  const boards = Object.keys(s.shelf)
+  const films = boards.filter(id => isFilmBoard(s, id) && s.agents[id]?.isDropped !== true)
+  const isSame = (id: string) => isOneAsk(s, id)
+  const isOpen = (id: string) => s.shelf[id]?.proof != null && s.shelf[id]?.proof?.verdict !== 'PASS'
+  const isEnded = (id: string) => s.agents[id]?.endedAt !== undefined && s.agents[id]?.isMidway !== true
+  const next =
+    boards.find(id => !isFilmBoard(s, id) && isLive(s, id)) ??
+    films.find(id => isLive(s, id)) ??
+    (isParked(s, front) ? front : films.find(id => isParked(s, id))) ??
+    // One ask's pass never stands for the part of it nobody passed.
+    (!isTurnOver ? undefined : isFilmBoard(s, front) ? (s.proof?.verdict === 'PASS' ? boards.find(id => isSame(id) && isOpen(id) && s.shelf[id]?.ask === s.ask.count) : undefined) : films.findLast(id => isEnded(id) && s.shelf[id]?.ask === s.ask.count && (isOpen(id) || !isSame(id))))
+  return next === undefined ? s : show(s, next)
+}
+// The previews are let go: their films leave the card.
+function letGo(s: BossLiveState, films: string[]): BossLiveState {
+  const dropped = films.reduce((all, id) => withJob(all, id, job => ({ ...job, isDropped: true })), s)
+  return films.includes(s.card.id) ? clear(dropped) : dropped
+}
+// Boss changed the project itself after a builder got stuck: the work goes on in its hands. A film is no file it can
+// edit, so a stuck film agent stays stuck unless a command made the change.
+async function takeOver($: $, isCommand: boolean) {
+  await update($, live, s =>
+    [s.card.id, ...Object.keys(s.shelf)].reduce((all, id) => {
+      const proof = boardOf(all, id)?.proof
+      if (proof?.verdict !== null || proof.builder !== 'blocked' || (isFilmBoard(s, id) && !(isCommand && id === s.card.id))) return all
+      const agents = Object.fromEntries(Object.entries(all.agents).map(([who, { isBlocked, ...job }]) => [who, isBlocked === true && job.board !== id ? { ...job, isBlocked } : job]))
+      for (const [who, job] of Object.entries(s.agents)) if (job.board === id) blockedBuilders.delete(who)
+      return withProof({ ...all, agents }, id, one => one && { ...one, builder: 'working' })
+    }, s),
+  )
+}
+
 // `stopped`: the run ended with no answer, so it proves nothing. `timer`: a time limit, which
-// ends only a job still running (a harvested one stays as it ended).
-async function endJob($: $, id: string | undefined, report = '', how: { stopped?: boolean; timer?: boolean } = {}) {
+// ends only a job still running (a harvested one stays as it ended). `midway`: a preview handed over, the film still to come.
+// `dropped`: boss stopped a film itself.
+async function endJob($: $, id: string | undefined, report = '', how: { stopped?: boolean; timer?: boolean; midway?: boolean; dropped?: boolean } = {}) {
   const now = await $.clock.now()
   let toast: string | null = null
   let isHeld = false
   let day: Partial<Day> | null = null
   let verdict: BossLiveResult | null = null
   let counted: typeof dayRun = dayRun
+  let boards: string[] = []
   // A command off the card may run on; anything else that ends there is over.
   if (id !== undefined && ((await read($, live)).jobs[id]?.lane ?? 'command') !== 'command') await dropTask($, id)
   await update($, live, s => {
     const job = id === undefined ? undefined : how.timer === true ? s.jobs[id] : (s.jobs[id] ?? s.agents[id])
     if (id === undefined || job === undefined) return s
     const { [id]: _, ...jobs } = s.jobs
-    const isLastBuilder = !Object.values(jobs).some(other => isBuilder(other.lane))
+    // Its boards; one no longer kept is the card's.
+    const kept = (job.boards ?? [job.board ?? '']).filter(one => boardOf(s, one) !== undefined)
+    boards = kept.length > 0 ? kept : [s.card.id]
+    const [home = s.card.id] = boards
+    const isLastBuilder = !Object.values(jobs).some(other => isBuilder(other.lane) && (other.board ?? home) === home)
     const isStopped = how.stopped === true
-    const proof = isStopped
-      ? isBuilder(job.lane) && s.proof !== null ? { ...s.proof, builder: 'blocked' as const } : s.proof
-      : withReport(s.proof, job.lane, report, isLastBuilder, now, id)
-    if (isBuilder(job.lane) && (isStopped || readStatus(report) === 'blocked')) blockedBuilders.add(id)
+    const isPreview = how.midway === true && !isStopped
+    const isBlocked = isStopped || readStatus(report) === 'blocked'
+    const reported = (was: BossLiveProof | null): BossLiveProof | null =>
+      isPreview
+        ? was
+        : isStopped
+          ? isBuilder(job.lane) && was !== null ? { ...was, builder: 'blocked' as const } : was
+          : job.lane === 'filmmaker' && !isBlocked
+            ? // Nobody tries a film that just ended: "not proven yet", never "being proven".
+              was && { ...was, builder: null }
+            : withReport(was, job.lane, report, isLastBuilder, now, id)
+    const was = boardOf(s, home)?.proof ?? null
+    const proof = reported(was)
+    if (isBuilder(job.lane) && isBlocked) blockedBuilders.add(id)
     const isDone = Object.keys(jobs).length === 0
-    const known = s.agents[id]
-    const agents = known === undefined ? s.agents : { ...s.agents, [id]: { ...known, endedAt: now, ...(isStopped ? { stopped: true as const } : {}) } }
+    const known = s.agents[id] === undefined ? undefined : (({ isMidway: _over, ...one }) => one)(s.agents[id])
+    const agents = known === undefined ? s.agents : { ...s.agents, [id]: { ...known, endedAt: now, ...(isStopped ? { stopped: true as const } : readStatus(report) === 'blocked' ? { isBlocked: true as const } : {}), ...(isPreview ? { isMidway: true as const } : {}), ...(how.dropped === true ? { isDropped: true as const } : {}) } }
     toast = null
     isHeld = false
     if (isStopped) {
       toast = 'Boss: stopped'
-    } else if (proof !== null && proof.verdict !== null && s.proof?.verdict !== proof.verdict) {
+    } else if (proof !== null && proof.verdict !== null && was?.verdict !== proof.verdict) {
       const total = proof.checks.length
       const proven = proof.checks.filter(check => check.result === 'PASS').length
       const failedCheck = proof.checks.find(check => check.result === 'FAIL')
@@ -1165,14 +1462,14 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
           : proof.verdict === 'FAIL'
             ? `Boss: failed${failedCheck === undefined ? '' : ` — ${short(failedCheck.name, 50)}`}`
             : 'Boss: not checked'
-    } else if (s.jobs[id] !== undefined && isDone && s.run !== null && now - s.run.startedAt > 60_000 && (proof === null || proof.verdict !== null)) {
+    } else if (!isPreview && s.jobs[id] !== undefined && isDone && s.run !== null && now - s.run.startedAt > 60_000 && (proof === null || proof.verdict !== null)) {
       const n = s.run.count
       toast = `Boss finished: ${n} agent${n === 1 ? '' : 's'}, ${clock(Math.round((now - s.run.startedAt) / 1000))}`
       // Boss still works while its turn runs, or once a Claude agent's hand-back wakes it.
       isHeld = mainTurn !== null && (mainTurn.running || job.lane in LANES)
     }
     const finished = isDone && s.run !== null ? { startedAt: s.run.startedAt, endedAt: now, count: s.run.count } : s.finished
-    const isNewVerdict = proof !== null && proof.verdict !== null && s.proof?.verdict !== proof.verdict
+    const isNewVerdict = proof !== null && proof.verdict !== null && was?.verdict !== proof.verdict
     day = s.jobs[id] === undefined ? null : { agentMs: job.lane === 'command' ? 0 : now - job.startedAt }
     // The day counts each run once, and its pass once, however often its verdict changes.
     const runKey = s.run?.startedAt ?? s.finished?.startedAt ?? now
@@ -1187,7 +1484,14 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
       day = { ...day, runs }
       counted = { run: runKey, proven: counted?.proven === true }
     }
-    return { ...s, jobs, agents, proof, finished, run: isDone ? null : s.run }
+    const next = boards.reduce((all, one) => withProof(all, one, reported), { ...s, jobs, agents, finished, run: isDone ? null : s.run })
+    // A film passed while boss still works, and other work of this ask is not: the card is that one's.
+    const open = isFilmBoard(s, home) && proof?.verdict === 'PASS' && mainTurn?.running === true ? Object.keys(next.shelf).find(one => !isFilmBoard(s, one) && next.shelf[one]?.ask === s.ask.count && !isOver(next.shelf[one]?.proof ?? null)) : undefined
+    if (open !== undefined && !isLive(next, next.card.id)) return show(next, open)
+    if (job.lane !== 'filmmaker') return next
+    // A film's time is the ask it ended in. The card is its at once when the work that had it is passed and over.
+    const film = withBoard(next, id, () => ({ ask: s.ask.count }))
+    return how.dropped !== true && !isLive(film, film.card.id) && isOver(film.proof) && !isFilmBoard(film, film.card.id) ? show(film, id) : film
   })
   dayRun = counted
   if (id !== undefined) {
@@ -1196,11 +1500,13 @@ async function endJob($: $, id: string | undefined, report = '', how: { stopped?
   }
   // A new verdict starts the proof fresh; a pass remembers what it proved.
   if (verdict !== null) {
+    provedOn = boards[0] ?? ''
     proved = null
     isProofStale = false
     if (verdict === 'PASS') {
       const times = new Map<string, number | null>()
-      for (const path of built) times.set(path, await modifiedAt($, path))
+      const { agents } = await read($, live)
+      for (const [path, who] of built) if (boards.includes(agents[who]?.board ?? provedOn)) times.set(path, await modifiedAt($, path))
       proved = times
     }
   }
@@ -1344,11 +1650,11 @@ async function pollCodex($: $) {
   }
 }
 
-function proofState(proof: BossLiveProof): { icon: string; word: string; color: string } {
+function proofState(proof: BossLiveProof, stuck: string): { icon: string; word: string; color: string } {
   if (proof.verdict === 'PASS') return { icon: '✓', word: 'inspector says it passed', color: 'success' }
   if (proof.verdict === 'FAIL') return { icon: '✗', word: 'failed', color: 'error' }
   if (proof.verdict === 'NOT CHECKED') return { icon: '?', word: 'not checked', color: 'warning' }
-  if (proof.builder === 'blocked') return { icon: '✗', word: 'builder stuck', color: 'error' }
+  if (proof.builder === 'blocked') return { icon: '✗', word: stuck, color: 'error' }
   if (proof.builder === 'done') return { icon: '◈', word: 'built, being proven', color: 'suggestion' }
   return { icon: '◇', word: 'not proven yet', color: 'claude' }
 }
@@ -1366,9 +1672,26 @@ async function tellQuiet($: $) {
     if (!(job.lane in LANES) || asking.has(id) || (inFlight.get(id) ?? 0) > 0) continue
     const last = Math.max(job.startedAt, beats.get(id)?.at(-1) ?? 0)
     if (now - last < QUIET_MS || toldQuiet.get(id) === last) continue
+    // A film agent waits for its pictures without a word.
+    if (job.isMidway === true || (await isFilming($, job, now))) continue
     toldQuiet.set(id, last)
     $.ui.toast(`${ROLE[job.lane] ?? job.lane} has been quiet for 3 min`)
   }
+}
+
+// The person's word, from a message or a picker; the main turn it starts has done nothing for them yet.
+function heard(s: BossLiveState, text: string) {
+  word = { isQuestion: /[?？؟]|^\s*(?:what|how|why|when|where|which|who|is|are|does|did)\b/i.test(text), previews: Object.keys(s.agents).filter(id => isParked(s, id)) }
+  didWork = false
+}
+// A main-session call that does something for the person: never boss's own notes, a lesson, or a look at the film's folder.
+async function isWork($: $, e: { tool: unknown; command?: unknown }, target: string | null, isLesson: boolean): Promise<boolean> {
+  const tool = String(e.tool)
+  if (tool === 'Agent' || tool === 'SendMessage' || LOOKUPS.includes(tool)) return true
+  if (EDITS.includes(tool)) return target !== null && !isLesson && !inScratch(target, null, await scratchOf($))
+  const scratch = await scratchOf($)
+  if (tool === 'Bash') return !(scratch !== null && String(e.command ?? '').includes(scratch.replace(/\*$/, ''))) && !/\/film-\w+/.test(String(e.command ?? ''))
+  return READS.includes(tool) && (await isProjectRead($, e))
 }
 
 // The boss lanes' guard and what the card learns from each call.
@@ -1389,9 +1712,12 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     await update($, live, s => ({ ...s, isWaiting: true, inPicker: true, waitingSince: s.waitingSince ?? now, questions: asked }))
     // The person is asked until the picker returns, answered or refused.
     await update($, taskLane, n => ({ ...n, asking: true }))
+    const given = answers.length
     try {
       return await pick()
     } finally {
+      // An answer after a preview is the person's word on it, as a message is.
+      if (answers.length > given) heard(await read($, live), '')
       await update($, live, s => ({ ...s, isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
       await update($, taskLane, n => ({ ...n, asking: false }))
     }
@@ -1409,7 +1735,7 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     const scratch = roots !== null ? roots.scratch : await scratchOf($)
     const home = (await $.env.get('HOME').catch(() => undefined)) ?? null
     let what: string | null = null
-    if (e.tool === 'Bash') what = bashRule(e.command, rules.isReadOnly, roots, { scratch, home })
+    if (e.tool === 'Bash') what = bashRule(e.command, rules.isReadOnly, roots, { scratch, home, noInstall: lane === 'filmmaker' })
     else if (rules.isReadOnly && (e.tool === 'Write' || e.tool === 'Edit') && !inScratch(e.file_path, null, scratch)) what = 'write files outside the scratchpad'
     else if (rules.isReadOnly && e.tool === 'NotebookEdit' && !inScratch(e.notebook_path, null, scratch)) what = 'write files outside the scratchpad'
     else if (roots !== null && path !== undefined && !inRoots(path, roots)) what = 'write files outside REPO and the scratchpad'
@@ -1418,20 +1744,34 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     const where = scratch !== null && what?.endsWith('outside the scratchpad') ? ` (${scratch})` : ''
     if (what !== null) return { deny: `boss-live: ${rules.who} may not ${what}${where} — report it under OPEN instead` }
   }
+  // The count comes from the film's own folder: a render started with that folder named nowhere is told so once.
+  const film = lane === 'filmmaker' && e.agentId !== undefined ? (await read($, live)).agents[e.agentId]?.film : undefined
+  const calledAt = film === undefined ? 0 : await $.clock.now()
+  let nameFolder: string | null = null
+  if (film !== undefined && film.dir !== null && e.agentId !== undefined) {
+    if (JSON.stringify(e).includes(film.dir.split('/').pop() ?? film.dir)) filmNamed.add(e.agentId)
+    if (e.tool === 'Bash' && inBackground(e) && !isWait(e.command) && film.from === undefined && !filmNamed.has(e.agentId) && !filmTold.has(e.agentId)) {
+      filmTold.add(e.agentId)
+      nameFolder = NAME_FOLDER(film.dir)
+    }
+  }
+  if (film !== undefined && e.agentId !== undefined && e.tool === 'Bash' && isJoin(e.command)) await changeJob($, e.agentId, job => ({ ...job, film: { ...film, isJoined: true } }))
   // Right now, in fixed phrases: what kind of work, never what it touched. An edit counts once it ran.
   const isTestRun = e.tool === 'Bash' && TESTS.test(e.command)
   const isTest = lane !== undefined && isTestRun
   if (lane !== undefined && e.agentId !== undefined) {
     const tool = String(e.tool)
-    const what = READS.includes(tool)
-      ? 'Reading the code'
-      : LOOKUPS.includes(tool)
-        ? 'Looking things up'
-        : tool === 'Bash'
-          ? isTest
-            ? 'Running tests'
-            : 'Running a command'
-          : null
+    const what = lane === 'filmmaker'
+      ? READS.includes(tool) ? 'Checking how it looks' : LOOKUPS.includes(tool) ? 'Looking things up' : 'Setting up the scene'
+      : READS.includes(tool)
+        ? 'Reading the code'
+        : LOOKUPS.includes(tool)
+          ? 'Looking things up'
+          : tool === 'Bash'
+            ? isTest
+              ? 'Running tests'
+              : 'Running a command'
+            : null
     if (what !== null) doing.set(e.agentId, { what, at: await $.clock.now() })
   }
 
@@ -1452,8 +1792,8 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     const path = EDITS.includes(String(e.tool)) ? pathOf(e) : undefined
     if (lane !== undefined && e.agentId !== undefined && path !== undefined && ran.deny === undefined && ran.isError !== true) {
       edited.add(path)
-      if (isBuilder(lane)) built.add(path)
-      doing.set(e.agentId, { what: `Editing ${edited.size} file${edited.size === 1 ? '' : 's'}`, at: await $.clock.now() })
+      if (isBuilder(lane)) built.set(path, e.agentId)
+      if (lane !== 'filmmaker') doing.set(e.agentId, { what: `Editing ${edited.size} file${edited.size === 1 ? '' : 's'}`, at: await $.clock.now() })
     }
     return ran
   }
@@ -1510,7 +1850,9 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
       startedAt: await $.clock.now(),
     })
   if (isTask) await job(e.tool_use_id)
-  const ran = await next(e)
+  let ran = await next(e)
+  if (nameFolder !== null && ran.deny === undefined) ran = { ...ran, context: [...(ran.context ?? []), nameFolder] }
+  if (film !== undefined && e.agentId !== undefined && ran.deny === undefined) await followFilm($, e.agentId, film, e, ran.result, calledAt)
   // A Codex build that launched is a dispatch for the reply's triage line (never for a named Claude lane).
   if (e.agentId === undefined && verb === 'task' && isWrite && ran.deny === undefined && ran.isError !== true) await update($, taskLane, n => ({ ...n, dispatched: true }))
   // A finished test run adds its tally.
@@ -1519,7 +1861,7 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
   // Each number in the tally, their sum ("7 pass, 1 fail" is also 8 tests), and 0: a clean run often prints no fail line.
   const tally = (counts ?? '').match(/\d+/g)?.map(Number) ?? []
   if (tally.length > 0) for (const n of [...tally, tally.reduce((sum, n) => sum + n, 0), 0]) seenCounts.add(n)
-  if (counts !== null && isTest && e.agentId !== undefined) doing.set(e.agentId, { what: `Running tests · ${counts}`, at: await $.clock.now(), counts })
+  if (counts !== null && isTest && lane !== 'filmmaker' && e.agentId !== undefined) doing.set(e.agentId, { what: `Running tests · ${counts}`, at: await $.clock.now(), counts })
   // A job sent to the background says so, whatever path or variable launched it: Codex
   // prints the line on its own. Text that only quotes it (a test file read, a grep) does not count.
   const stdout = (ran.result as { stdout?: unknown } | undefined)?.stdout
@@ -1565,9 +1907,12 @@ async function countEdit($: $, path: string, agentId: string | undefined) {
   const root = await $.session.root().catch(() => null)
   const roots = [root, ...Object.values(s.agents).flatMap(job => job.repos ?? [])].filter((one): one is string => typeof one === 'string')
   if (!roots.some(one => within(path, one))) return
-  if (s.proof?.verdict === 'FAIL' && !s.proof.mayReplace) {
-    await update($, live, now => (now.proof?.verdict === 'FAIL' ? { ...now, proof: { ...now.proof, mayReplace: true } } : now))
-  } else if (s.proof?.verdict === 'PASS' && agentId !== undefined && !isProofStale) {
+  if (agentId === undefined) await takeOver($, false)
+  // An agent's edit says something of its own board only.
+  const board = agentId === undefined ? undefined : s.agents[agentId]?.board
+  if ([s.proof, ...Object.values(s.shelf).map(one => one.proof)].some(proof => proof?.verdict === 'FAIL' && !proof.mayReplace)) await update($, live, freeFails)
+  if (s.proof?.verdict === 'PASS' && agentId !== undefined && (board === undefined || board === s.card.id) && !isProofStale) {
+    provedOn = s.card.id
     isProofStale = true
     $.ui.invalidate('ui.render')
   }
@@ -1589,18 +1934,33 @@ async function renameJob($: $, from: string, to: string): Promise<boolean> {
 // again, unless another builder is still stuck.
 async function wake($: $, id: string) {
   const known = (await read($, live)).agents[id]
-  if (known === undefined || !isBuilder(known.lane)) return
+  if (known === undefined || (!isBuilder(known.lane) && known.lane !== 'inspector')) return
   blockedBuilders.delete(id)
+  let home = ''
+  // Its own board comes back to the card with it, unless other work is at the one there; one no longer kept is the card's.
+  await update($, live, s => {
+    const job = s.agents[id]
+    // With no film all work is one: what the last ask cleared stays cleared.
+    const mine = !hasFilm(s) ? s.card.id : [job?.board, ...(job?.boards ?? [])].find(one => one !== undefined && boardOf(s, one) !== undefined)
+    const made = mine !== undefined ? { s, board: mine } : isFilmBoard(s, s.card.id) ? addBoard(s) : { s, board: s.card.id }
+    home = made.board
+    const isKept = isLive(s, s.card.id) && (isFilmBoard(s, home) || !isFilmBoard(s, s.card.id))
+    const next = withJob(made.s, id, ({ isDropped: _, ...one }) => ({ ...one, board: home, ...(one.boards === undefined ? {} : { boards: hasFilm(s) && one.boards.some(at => boardOf(s, at) !== undefined) ? one.boards : [home] }) }))
+    const card = isKept ? next : show(next, home)
+    // A film started again belongs to the ask of now.
+    return isFilmBoard(s, home) ? withBoard(card, home, () => ({ ask: s.ask.count })) : card
+  })
+  if (!isBuilder(known.lane)) return
+  const { agents } = await read($, live)
+  const isStuck = [...blockedBuilders].some(one => (agents[one]?.board ?? home) === home)
   let isReopened = false
   await update($, live, now => {
-    isReopened = now.proof !== null && now.proof.verdict !== null
-    if (now.proof === null || !isReopened) return now
-    const proof = reopened(now.proof)
-    return { ...now, proof: blockedBuilders.size > 0 ? { ...proof, builder: 'blocked' as const } : proof }
+    const was = boardOf(now, home)?.proof ?? null
+    isReopened = home === now.card.id && was !== null && was.verdict !== null
+    if (was === null || (was.verdict === null && isStuck)) return now
+    return withProof(now, home, proof => proof && { ...(proof.verdict === null ? proof : reopened(proof)), builder: isStuck ? 'blocked' : 'working' })
   })
   if (isReopened) forgetProof()
-  if (blockedBuilders.size > 0) return
-  await update($, live, now => (now.proof !== null && now.proof.verdict === null ? { ...now, proof: { ...now.proof, builder: 'working' as const } } : now))
 }
 
 export const register: Register = on => {
@@ -1648,6 +2008,7 @@ export const register: Register = on => {
       if (job.lane === 'codex') $.clock.after(Math.max(0, job.startedAt + 45 * 60_000 - now), () => void endJob($, id, '', { timer: true }))
       else if (id.startsWith('bg:')) $.clock.after(Math.max(0, job.startedAt + 600_000 - now), () => void endJob($, id, '', { timer: true }))
       if (job.codex !== undefined) armPoll($)
+      if (job.isMidway === true) armFilms($)
     }
     return next(e)
   })
@@ -1676,7 +2037,10 @@ export const register: Register = on => {
     // its brief already: no REPO line to ask for, no lessons to add, no new builder.
     if (e.resume !== undefined) {
       const ran = await next(e)
-      if (ran.agentId !== undefined) await wake($, e.resume.agentId)
+      if (ran.agentId !== undefined) {
+        didWork = true
+        await wake($, e.resume.agentId)
+      }
       // Credited as the agent it wakes, whatever type the call names.
       const woken = (await read($, live)).agents[e.resume.agentId]
       if (ran.agentId !== undefined && woken !== undefined) await credit($, woken.lane, woken.model)
@@ -1707,7 +2071,10 @@ export const register: Register = on => {
     const lists = await Promise.all(folders.map(async dir => (await $.fs.list(dir).catch(() => [])).filter(f => f.name.endsWith('.txt')).map(f => ({ path: `${dir}/${f.name}`, at: f.mtimeMs }))))
     const parts = lists.flat()
     // The owner's lessons, read from disk at each dispatch, so one learned mid-run reaches the next agent.
-    const prompt = lane === undefined ? e.prompt : withLessons(e.prompt, await recall($, lane, e.prompt))
+    // A film agent is told where its pictures go: the card counts them there.
+    const dir = lane === 'filmmaker' ? await filmFolder($, e.prompt, await scratchOf($), `${(await $.clock.now()).toString(36)}${++filmSeq}`) : null
+    const brief = dir === null ? e.prompt : `${e.prompt}\n\n${PICTURES(dir)}`
+    const prompt = lane === undefined ? e.prompt : withLessons(brief, await recall($, lane, e.prompt))
     // Boss's own builder starts light unless its brief names a connector or skill. A workflow's or a team's keeps its type.
     // A provider is named with its source: `boss@synced`.
     const isOurs = lane !== undefined && isBuilder(lane) && e.provider.plugin.split('@')[0] === $.plugin.name && !e.fork && e.workflow === undefined && e.isTeammate === undefined
@@ -1730,13 +2097,25 @@ export const register: Register = on => {
       await markBoss($)
       await credit($, lane, shortModel(e.model ?? ran.model))
       // A new builder resets "stuck" (withBrief), so the stuck list starts over with it.
-      if (isBuilder(lane)) {
-        blockedBuilders.clear()
+      const id = ran.agentId
+      const at = await $.clock.now()
+      didWork = true
+      let home: { board: string; boards?: string[] } = { board: id }
+      await update($, live, was => {
+        const placed = lane === 'filmmaker' ? { s: placeFilm(was, id, e.prompt), board: id } : place(was, lane, e.prompt)
+        home = { board: placed.board, ...(placed.boards === undefined ? {} : { boards: placed.boards }) }
+        // An agent the card does not know yet: its lane is what tells a film's board.
+        return lane === 'filmmaker' ? { ...placed.s, agents: { ...placed.s.agents, [id]: { lane, phase: 'filming', model: '', description: e.description, startedAt: at, board: id } } } : placed.s
+      })
+      if (isBuilder(lane) && lane !== 'filmmaker') {
+        const { agents } = await read($, live)
+        for (const one of [...blockedBuilders]) if ((agents[one]?.board ?? home.board) === home.board) blockedBuilders.delete(one)
         let isReopened = false
         await update($, live, s => {
-          const proof = withBrief(s.proof, e.prompt)
-          isReopened = s.proof?.verdict != null && proof?.verdict == null
-          return { ...s, proof }
+          const was = boardOf(s, home.board)?.proof ?? null
+          const proof = withBrief(was, e.prompt)
+          isReopened = home.board === s.card.id && was?.verdict != null && proof?.verdict == null
+          return withBoard(s, home.board, board => ({ proof, words: [...new Set(`${board.words}\n${wordsOf(s, e.prompt)}`.split('\n'))].filter(line => line !== '').join('\n') }))
         })
         if (isReopened) forgetProof()
       }
@@ -1747,6 +2126,8 @@ export const register: Register = on => {
         description: e.description,
         startedAt: await $.clock.now(),
         ...(repos.length === 0 ? {} : { repos }),
+        ...(lane === 'filmmaker' ? { film: { dir } } : {}),
+        ...home,
         ...(parts.length === 0 ? {} : { parts: parts.map(p => p.path), partsAt: Math.min(...parts.map(p => p.at)) }),
       }, isBuilder(lane) ? readGoal(e.prompt) : null)
     }
@@ -1796,10 +2177,13 @@ export const register: Register = on => {
       const s = await read($, live)
       const known = s.agents[e.agentId]
       if (known !== undefined && s.jobs[e.agentId] === undefined) {
-        const { endedAt: _, stopped: _stopped, ...again } = known
+        const { endedAt: _, stopped: _stopped, isBlocked: _blocked, isMidway: _midway, ...again } = known
+        if (again.film !== undefined) again.film = (({ isJoined: _joined, ...film }) => film)(again.film)
         await addJob($, e.agentId, { ...again, startedAt: await $.clock.now() })
         await wake($, e.agentId)
-      }
+        // A film that goes on is owed an inspector again when it lands, a reload in between or not.
+        if (known.lane === 'filmmaker') for (const one of [told, sentBack]) one.delete(e.agentId)
+      } else if (known?.isMidway === true) await changeJob($, e.agentId, ({ isMidway: _, ...job }) => job)
     }
     return next(e)
   })
@@ -1833,9 +2217,17 @@ export const register: Register = on => {
       })
     }
     if (e.agentId !== undefined) {
-      // Interrupted, refused or cut off by an error: stopped, not done.
-      await endJob($, e.agentId, e.answer, { stopped: e.reason !== 'answer' })
-      await dropTask($, e.agentId)
+      const job = (await read($, live)).jobs[e.agentId]
+      const isPreview = job?.lane === 'filmmaker' && readStatus(e.answer) === null && isPreviewStop(e.answer)
+      // A film agent that ends its turn with no report may only wait for its pictures: the film goes on.
+      if (job?.lane === 'filmmaker' && e.reason === 'answer' && !isPreview && readStatus(e.answer) === null && (await isUnfinished($, e.agentId, job))) {
+        await changeJob($, e.agentId, one => ({ ...one, isMidway: true }))
+        armFilms($)
+      } else {
+        // Interrupted, refused or cut off by an error: stopped, not done.
+        await endJob($, e.agentId, e.answer, { stopped: e.reason !== 'answer', midway: isPreview })
+        await dropTask($, e.agentId)
+      }
     } else {
       // Aborted or answered, the main turn is over: the card stops looking busy.
       mainTurn = { id: e.turnId, running: false, at: mainTurn?.at ?? 0, hasCall: false }
@@ -1845,6 +2237,16 @@ export const register: Register = on => {
       if (held !== null && (await read($, live)).run === null) $.ui.toast(held)
       lineTicker?.cancel()
       lineTicker = null
+      // The person's word after a preview is let go of with it when the turn did nothing for them and nobody asks.
+      const isHeard = word !== null && !typedOver.has(e.turnId) && e.reason === 'answer'
+      const gone = isHeard && word?.isQuestion === false && !didWork && !asksPerson(e.answer) ? word.previews : []
+      if (isHeard) word = null
+      const isAsk = QUESTION.test(withoutCode(e.answer))
+      await update($, live, s => {
+        const rest = letGo(s, gone.filter(id => isParked(s, id)))
+        // Questions on the work at hand keep the card on it.
+        return isAsk && !Object.keys(s.agents).some(id => isParked(s, id)) ? rest : settle(rest, true)
+      })
       $.ui.invalidate('ui.render')
     }
     if (e.agentId === undefined && QUESTION.test(withoutCode(e.answer)) && !(mainTurnSeq > 0 && personSeq > mainTurnSeq)) {
@@ -1897,48 +2299,50 @@ export const register: Register = on => {
       hidden = null
       e = { ...e, text: `${e.text}\n\n(boss: the secrets hidden from agent reports, as you asked)\n${lines.join('\n')}` }
     } else if (hidden !== null && ++hidden.turns >= 2) hidden = null
+    const command = e.command
+    const words = command === undefined ? /^\s*\/boss(?::boss|:mode|:grow)?(?![\w:-])([\s\S]*)$/.exec(e.text)?.[1] : /^boss(?::boss|:mode|:grow)?$/.test(command.name) ? command.args : undefined
+    const own = words === undefined ? '' : ownWords(words)
+    // Whether it may ask for other work than what is at hand: after a preview every word but a yes may.
+    const before = await read($, live)
+    const hasPreview = Object.keys(before.agents).some(id => isParked(before, id))
+    const isOther = own !== '' || !(((await read($, taskLane)).asking && !hasPreview) || YES.test(e.text) || GO_ON.test(e.text) || SETUP.test(e.text))
+    const withAsk = (s: BossLiveState): BossLiveState => (isOther ? { ...s, ask: { count: s.ask.count + 1, words: short(own === '' ? ownWords(e.text) : own, 200), isNamed: own !== '' } } : s)
+    heard(before, e.text)
     // Typed over a running turn: it answers a wait but starts no new ask.
     if (e.turnId !== undefined) {
       typedOver.set(e.turnId, e.text)
       askSeq = 0
       if (isInline) ownWork.isInline = true
-      await update($, live, s => ({ ...s, isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
+      await update($, live, s => ({ ...withAsk(s), isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
       return next(e)
     }
     // An answer to boss's question, a yes to its offer, or another command (/compact) goes on with the same task.
-    const isReply = (await read($, taskLane)).asking || (askSeq > personSeq && YES.test(e.text)) || GO_ON.test(e.text) || SETUP.test(e.text)
+    const isReply = ((await read($, taskLane)).asking && !(hasPreview && isOther)) || (askSeq > personSeq && YES.test(e.text)) || GO_ON.test(e.text) || SETUP.test(e.text)
     personSeq = ++seq
     // A new ask while only background commands are left ends that run: they leave the card with it.
     const left = await read($, live)
-    const jobs = Object.entries(left.jobs)
+    // A film goes on beside whatever they ask.
+    const jobs = Object.entries(left.jobs).filter(([, job]) => !isFilmBoard(left, job.board ?? ''))
     if (!left.isWaiting && jobs.length > 0 && jobs.every(([, job]) => job.lane === 'command')) for (const [id] of jobs) await endJob($, id)
-    const command = e.command
-    const words = command === undefined ? /^\s*\/boss(?::boss|:mode|:grow)?(?![\w:-])([\s\S]*)$/.exec(e.text)?.[1] : /^boss(?::boss|:mode|:grow)?$/.test(command.name) ? command.args : undefined
     let isNewAsk = false
-    await update($, live, s => {
-      isNewAsk = Object.keys(s.jobs).length === 0 && !s.isWaiting
-      if (isNewAsk && s.proof?.verdict === 'PASS') passedAt = s.proof.doneAt ?? passedAt
-      return {
-        ...s,
-        isWaiting: false,
-        inPicker: false,
-        waitingSince: null,
-        questions: [],
-        proof: isNewAsk ? null : s.proof,
-        finished: isNewAsk ? null : s.finished,
-        task: isNewAsk ? null : s.task,
-      }
+    await update($, live, was => {
+      isNewAsk = !was.isWaiting && Object.values(was.jobs).every(job => isFilmBoard(was, job.board ?? ''))
+      const s = { ...withAsk(was), isWaiting: false, inPicker: false, waitingSince: null, questions: [] }
+      const front = s.card.id
+      // A film still being made, or whose preview waits, keeps the card until the new work starts.
+      if (!isNewAsk || (isFilmBoard(s, front) && (isLive(s, front) || isParked(s, front)))) return s
+      const named = own === '' ? null : short(own, 200)
+      if (!isFilmBoard(s, front) && s.proof?.verdict === 'PASS') passedAt = s.proof.doneAt ?? passedAt
+      // A new ask names the run: in the person's words when it is a /boss prompt, else by the brief's GOAL.
+      return settle({ ...clear(s), said: named }, false)
     })
     // Its own edits are counted from zero. Those past the limit and not yet told stay owed, but the answer to an unrelated
     // ask is not sent back for them: the next edit or offer to ship is.
     if (isNewAsk && !isReply) {
-      if (isOwnDue((await read($, live)).proof, sentBack)) Object.assign(ownWork, { ask: e.text, isParked: true, isTriaged: false })
+      if (isOwnDue(workProof(await read($, live)), sentBack)) Object.assign(ownWork, { ask: e.text, isParked: true, isTriaged: false })
       else ownWork = newOwn(e.text)
     }
     if (isInline) ownWork.isInline = true
-    // A new ask names the run: in the person's words when it is a /boss prompt, else by the brief's GOAL.
-    const own = words === undefined ? '' : ownWords(words)
-    if (isNewAsk) said = own === '' ? null : short(own, 200)
 
     return next(e)
   })
@@ -2004,7 +2408,7 @@ export const register: Register = on => {
     if (ship.length > 0) owesShipWord = false
     if (e.stop_hook_active) {
       // Edits made after a send-back go back once more a task, then the turn may end.
-      const isOwed = s.blocked && !ownWork.isResent && isOwnDue((await read($, live)).proof, sentBack)
+      const isOwed = s.blocked && !ownWork.isResent && isOwnDue(workProof(await read($, live)), sentBack)
       const again = isOwed ? await unproven($, answer, s.asked, sentBack) : null
       if (again !== null) ownWork.isResent = true
       const block = [...(again === null ? [] : [again]), ...ship].join('\n')
@@ -2018,7 +2422,7 @@ export const register: Register = on => {
     }
     if (s.blocked) {
       // Boss's own edits since the send-back are new work, so they are owed again.
-      const isOwed = isOwnDue((await read($, live)).proof, sentBack)
+      const isOwed = isOwnDue(workProof(await read($, live)), sentBack)
       const again = isOwed ? await unproven($, answer, s.asked, sentBack) : null
       return sendBack([...(again === null ? [] : [again]), ...ship])
     }
@@ -2103,7 +2507,7 @@ export const register: Register = on => {
       // The main session ships: refused once for what no reader read, unless the person said to ship anyway.
       const isMainBash = e.agentId === undefined && e.tool === 'Bash' && (await read($, learn)).isBoss
       const found = !isMainBash ? [] : shipsOf(e.command, await $.session.cwd().catch(() => null), (await $.env.get('HOME').catch(() => undefined)) ?? null)
-      const going = await Promise.all(found.map(ship => shipment($, ship)))
+      const going = await Promise.all(found.map(ship => shipment($, ship, isMainBash && /\bgit\b[^\n;|&]*\sadd\b/.test(String((e as { command?: unknown }).command)))))
       if (!SHIP_ANYWAY.test(asked?.text ?? '')) {
         const owed = going.filter(one => one.due.some(id => !shipTold.has(id)))
         owed.forEach(one => one.due.forEach(id => shipTold.add(id)))
@@ -2132,9 +2536,16 @@ export const register: Register = on => {
       }
       const told: string[] = await after(ran.deny !== undefined)
       const isDone = ran.deny === undefined && ran.isError !== true
+      if (isDone && e.agentId === undefined && !didWork && (await isWork($, e, target, isLesson))) didWork = true
       if (isDone && e.agentId === undefined) {
         // A task this turn starts or stops: a compaction may come before Claude Code's next list.
-        if (e.tool === 'TaskStop') await dropTask($, e.task_id ?? e.shell_id ?? '')
+        if (e.tool === 'TaskStop') {
+          const id = e.task_id ?? e.shell_id ?? ''
+          await dropTask($, id)
+          // A film agent between turns has none left to end it.
+          if ((await read($, live)).jobs[id]?.isMidway === true) await endJob($, id, '', { stopped: true, dropped: true })
+          else if ((await agentLane($, id)) === 'filmmaker') await changeJob($, id, job => ({ ...job, isDropped: true }))
+        }
         const { backgroundTaskId, taskId, agentId, status } = (ran.result ?? {}) as Record<string, unknown>
         const id = e.tool === 'Bash' ? backgroundTaskId : e.tool === 'Monitor' || e.tool === 'Workflow' ? taskId : status === 'async_launched' ? agentId : undefined
         const { description = '' } = e as { description?: unknown }
@@ -2226,8 +2637,15 @@ export const register: Register = on => {
     // The pulse runs only while someone is working.
     // Between agents: the builder is done and boss reads its work before the inspector. After a
     // verdict too, while a main turn seen running goes on (pushing, opening pull requests).
-    const isBetween = jobs.length === 0 && !s.isWaiting && s.proof !== null && s.finished !== null && (s.proof.verdict === null ? mainRunning : mainTurn?.running === true)
-    const isTicking = jobs.length > 0 || s.isWaiting || isBetween
+    // Beside a film: other work has the card and nobody is at it.
+    const isFront = !hasFilm(s) || isLive(s, s.card.id)
+    const isBeside = !isFront && !isFilmBoard(s, s.card.id) && jobs.some(job => job.lane !== 'command')
+    const isBetween = (jobs.length === 0 || isBeside) && !s.isWaiting && s.proof !== null && (s.finished !== null || isBeside) && (s.proof.verdict === null ? mainRunning : mainTurn?.running === true)
+    // A preview handed over and boss's turn over: the film waits for the person's word.
+    const preview = !mainRunning && jobs.every(job => job.lane === 'command') && !s.isWaiting && isParked(s, s.card.id) ? s.agents[s.card.id] : undefined
+    const isAsked = s.isWaiting || preview !== undefined
+    const askedAt = preview?.endedAt ?? s.waitingSince
+    const isTicking = jobs.length > 0 || isAsked || isBetween
     if (isTicking && ticker === null) {
       ticker = $.clock.every(5000, () => {
         $.ui.invalidate('ui.render')
@@ -2242,7 +2660,9 @@ export const register: Register = on => {
     // Nothing for the card, and boss on a boss turn of its own for 20 s with a call made: one line,
     // its own clock each second. Seen only from this turn's start, so never after a reload.
     const turn = mainTurn
-    const isEmpty = jobs.length === 0 && !s.isWaiting && s.proof === null
+    // An agent's brief is read a moment before the agent is on the card: nothing ran yet, so nothing is finished.
+    const isStarting = s.run === null && s.finished === null && s.proof?.verdict === null
+    const isEmpty = jobs.length === 0 && !isAsked && (s.proof === null || isStarting)
     const working = !e.props.hasSurvey && isEmpty && turn?.running === true && turn.hasCall && now - turn.at >= LINE_MS ? turn : null
     if (working === null) {
       lineTicker?.cancel()
@@ -2262,13 +2682,15 @@ export const register: Register = on => {
     }
 
     const { Box, Button, Text } = $.ui.resolve(e)
+    // A builder that could not finish, and nobody at work since: neither done nor "not checked".
+    const isStuck = jobs.length === 0 && !isAsked && !isBetween && s.proof?.verdict === null && s.proof.builder === 'blocked'
     // Boss's turn ended with the team done and no verdict: drawn as not checked, never stored,
     // so an inspector that comes later still joins this run.
     const overlay: BossLiveProof | null =
-      jobs.length === 0 && !s.isWaiting && s.finished !== null && s.proof?.verdict === null && !mainRunning ? { ...s.proof, verdict: 'NOT CHECKED' } : s.proof
+      jobs.length === 0 && !isAsked && s.finished !== null && s.proof?.verdict === null && !mainRunning && !isStuck ? { ...s.proof, verdict: 'NOT CHECKED' } : s.proof
     const proof = overlay
     // A save no event reported: the proven files' modified times, checked as the card draws.
-    if (proved !== null && !isProofStale && proof?.verdict === 'PASS') {
+    if (proved !== null && provedOn === s.card.id && !isProofStale && proof?.verdict === 'PASS') {
       for (const [path, at] of proved) {
         if (at !== null && (await modifiedAt($, path)) !== at) {
           isProofStale = true
@@ -2276,7 +2698,7 @@ export const register: Register = on => {
         }
       }
     }
-    const isStale = isProofStale && proof?.verdict === 'PASS'
+    const isStale = isProofStale && provedOn === s.card.id && proof?.verdict === 'PASS'
     // A FAIL the person kept is finished and unproven, like not checked; one boss offered waits on their press.
     const isKept = isCurrent(proof, proof?.kept)
     const isOffered = !isKept && isCurrent(proof, proof?.offered)
@@ -2284,9 +2706,13 @@ export const register: Register = on => {
     // A boss agent waiting on your approval: what for, in plain words, and who asks.
     const asker = Object.entries(s.jobs).find(([id]) => asking.has(id))
     const askText = asker === undefined ? null : `Asking you to ${askPhrase(asking.get(asker[0]) ?? '')} · ${ROLE[asker[1].lane] ?? asker[1].lane}`
-    const phase = s.isWaiting || askText !== null
+    // The work on the card names the stage and its steps; what else runs does once nobody is at that work. With no film all
+    // of it is one work.
+    const isOwn = (job: BossLiveJob) => !hasFilm(s) || job.board === undefined || job.board === s.card.id || job.boards?.includes(s.card.id) === true
+    const staged = isFront ? jobs.filter(isOwn) : isBeside && isBetween ? [] : jobs
+    const phase = isAsked || askText !== null
       ? 'needs your answer'
-      : (PHASES.find(p => jobs.some(job => job.phase === p)) ?? (jobs.length > 0 ? 'working' : 'done'))
+      : (PHASES.find(p => staged.some(job => job.phase === p)) ?? (jobs.length > 0 ? 'working' : 'done'))
     const accent =
       proof?.verdict === 'PASS' && jobs.length === 0 && !isStale
         ? 'success'
@@ -2301,24 +2727,40 @@ export const register: Register = on => {
           ? 'Done'
           : isFailed
             ? 'Failed'
-            : 'Done'
+            : isStuck
+              ? 'Not finished'
+              : 'Done'
 
     // The team of this run: who is working now, and who already finished. A command shows only
     // while it runs: one ended by the cap may still run, so it is never "done".
     const since = s.run?.startedAt ?? s.finished?.startedAt ?? Number.POSITIVE_INFINITY
     const running = new Set(Object.keys(s.jobs))
-    const team = [
+    const everyone = [
       ...Object.entries(s.jobs),
-      ...Object.entries(s.agents).filter(([id, job]) => !running.has(id) && job.startedAt >= since && job.lane !== 'command'),
+      ...Object.entries(s.agents).filter(([id, job]) => !running.has(id) && (job.startedAt >= since || (id === s.card.id && job.isDropped !== true)) && job.lane !== 'command'),
     ].sort(([, a], [, b]) => a.startedAt - b.startedAt)
+    const own = everyone.filter(([, job]) => isOwn(job))
+    // Beside the work on the card, who else is at work or waits: never how work for another ask ended.
+    const team = everyone.filter(([id, job]) => isOwn(job) || running.has(id) || isParked(s, id) || isOneAsk(s, job.board ?? ''))
     const frame = Math.floor(now / 1000)
     const runStart = s.run?.startedAt ?? (isBetween ? s.finished?.startedAt : undefined)
     const elapsed = runStart === undefined ? null : Math.max(0, Math.floor((now - runStart) / 1000))
 
     // What's happening, in plain words. The task: the person's /boss words, else the brief's GOAL,
     // else the first agent's own words.
-    const firstWords = team.find(([, job]) => job.lane !== 'command')?.[1].description.split(/(?<=[.!?])\s/)[0]
-    const task = said ?? s.task ?? (firstWords === undefined || firstWords.trim() === '' ? null : short(firstWords, 200))
+    const firstWords = own.find(([, job]) => job.lane !== 'command')?.[1].description.split(/(?<=[.!?])\s/)[0]
+    const task = s.said ?? s.task ?? (firstWords === undefined || firstWords.trim() === '' ? null : short(firstWords, 200))
+    // A film's count stands before what any other agent does. Two films take turns, each by its number.
+    const films = everyone.filter(([, job]) => job.lane === 'filmmaker')
+    const counted: string[] = []
+    const drawn = new Map<string, string>()
+    for (const [k, [id, job]] of films.entries()) {
+      const seen = running.has(id) ? await look($, job) : null
+      if (seen !== null && isDrawn(seen)) drawn.set(id, seen.isPreview ? 'Checking the preview' : 'Checking the film')
+      const words = running.has(id) && job.film !== undefined ? filmWords(seen, job.film, now, job.startedAt) : isFront && !mainRunning && isParked(s, id) && boardOf(s, id)?.ask === s.ask.count ? 'The preview is ready' : null
+      if (words !== null) counted.push(films.length === 1 ? (id !== s.card.id ? `Film · ${words}` : words) : `Film ${k + 1}: ${words.replace(/^Picture (?=\d)/, '').replace(/^[A-Z]/, first => first.toLowerCase())}`)
+    }
+    const filmText = counted[Math.floor(now / 10_000) % Math.max(1, counted.length)] ?? null
     // Right now: the latest thing any working agent did; the run's state when none works.
     const acts = jobs.length === 0 ? [] : Object.entries(s.jobs).map(([id, job]) => {
       const role = ROLE[job.lane] ?? job.lane
@@ -2331,12 +2773,16 @@ export const register: Register = on => {
             ? `${role} thinking`
             : job.lane === 'command'
               ? `${role} running`
-              : null
-      return { text: what ?? (jobs.length > 1 ? `${role}: ` : '') + (fresh?.what ?? 'Getting started'), at: fresh?.at ?? job.startedAt }
+              : job.isMidway === true
+                ? (drawn.get(id) ?? 'Waiting for the pictures')
+                : null
+      return { text: what ?? (jobs.length > 1 ? `${role}: ` : '') + (fresh?.what ?? 'Getting started'), at: fresh?.at ?? job.startedAt, isByFilm: job.lane === 'filmmaker' }
     }).sort((a, b) => b.at - a.at)
     const verdict = proof?.verdict ?? null
     const candidate =
       askText ??
+      filmText ??
+      (preview !== undefined ? 'The preview is ready. Waiting for your answer' : null) ??
       acts[0]?.text ??
       (s.isWaiting
         ? 'Waiting for your answer'
@@ -2354,31 +2800,43 @@ export const register: Register = on => {
                   ? 'Stopped: your test failed'
                   : verdict === 'NOT CHECKED'
                     ? 'Finished, not checked'
-                    : 'Finished')
-    // A new phrase waits until the shown one has held 1.5s; a settled run, or an ask coming or going, shows at once.
+                    : isStuck
+                      ? 'Stopped before the work was done'
+                      : 'Finished')
+    // A new phrase waits until the shown one has held 1.5s; a settled run, an agent's first after one, or an ask coming or going, shows at once.
     const isAskChange = askText !== null || shown?.text.startsWith('Asking you to ') === true
-    if (shown === null || (shown.text !== candidate && (acts.length === 0 || isAskChange || now - shown.at >= HOLD_MS))) shown = { text: candidate, at: now }
+    const isFilmOver = shown?.isByFilm === true && !jobs.some(job => job.lane === 'filmmaker')
+    if (shown === null || (shown.text !== candidate && (acts.length === 0 || !shown.isAct || isAskChange || isFilmOver || (shown.isFilm && candidate === filmText) || now - shown.at >= HOLD_MS))) {
+      // A count that moves is the same phrase: it does not fade in again with each picture.
+      const isFilm = filmText !== null && candidate === filmText
+      shown = { text: candidate, at: isFilm && shown?.isFilm === true ? shown.at : now, isFilm, isAct: acts.length > 0, isByFilm: isFilm || acts[0]?.isByFilm === true }
+    }
     const rightNow = shown.text
     // Plan › Build › Check › Done: steps the run passed are done, or skipped if no agent did them.
     // A background command reaches no step; alone, it holds the run at Check.
-    const reached = new Set(team.filter(([, job]) => job.lane !== 'command').map(([, job]) => stepOf(job)))
-    const agentSteps = jobs.filter(job => job.lane !== 'command').map(stepOf)
+    const reached = new Set(own.filter(([, job]) => job.lane !== 'command').map(([, job]) => stepOf(job)))
+    const agentSteps = staged.filter(job => job.lane !== 'command').map(stepOf)
     const current =
       agentSteps.length > 0
         ? Math.max(...agentSteps)
-        : jobs.length > 0
-          ? 2
-          : verdict !== null && !isBetween
-            ? 3
-            : reached.size > 0
-              ? Math.max(...reached)
-              : 0
+        : preview !== undefined
+          ? 1
+          : jobs.length > 0 && !isBetween
+            ? 2
+            : verdict !== null && !isBetween
+              ? 3
+              : reached.size > 0
+                ? Math.max(...reached)
+                : 0
+    // A step whose every agent reported it could not finish was reached, not passed; so is a film still being made.
+    const isMaking = (id: string, job: BossLiveJob) => job.lane === 'filmmaker' && (running.has(id) || job.isMidway === true)
+    const isPassed = (k: number) => own.some(([id, job]) => job.lane !== 'command' && stepOf(job) === k && job.isBlocked !== true && !isMaking(id, job))
     const steps = STEPS.map((label, k) => ({
       label,
-      state: k === current ? ('current' as const) : k > current ? ('next' as const) : reached.has(k) ? ('done' as const) : ('skipped' as const),
+      state: k === current ? ('current' as const) : k > current ? ('next' as const) : !reached.has(k) ? ('skipped' as const) : isPassed(k) ? ('done' as const) : ('open' as const),
     }))
     const stepAt =
-      current === 3 ? (proof?.doneAt ?? null) : (team.filter(([, job]) => stepOf(job) === current).map(([, job]) => job.startedAt).sort((a, b) => a - b)[0] ?? null)
+      current === 3 ? (proof?.doneAt ?? null) : (own.filter(([, job]) => stepOf(job) === current).map(([, job]) => job.startedAt).sort((a, b) => a - b)[0] ?? null)
 
     const proven = proof === null ? 0 : proof.checks.filter(check => check.result === 'PASS').length
     const total = proof?.checks.length ?? 0
@@ -2409,7 +2867,8 @@ export const register: Register = on => {
       await update($, live, now => ({ ...now, isWaiting: false, inPicker: false, waitingSince: null, questions: [] }))
       $.prompt.submit({ text: 'go', asUser: true }).catch(() => undefined)
     }
-    const state = proof === null ? null : proofState(proof)
+    const stuckWord = isFilmBoard(s, s.card.id) ? 'film not finished' : 'builder stuck'
+    const state = proof === null ? null : proofState(proof, stuckWord)
     const isCompact = (await $.store.get('isCompact').catch(() => undefined)) === true
     const toggleSize = async () => {
       await $.store.set('isCompact', !isCompact)
@@ -2432,7 +2891,7 @@ export const register: Register = on => {
                 ? 'working'
                 : 'still'
     // The stage's colour while the team works: violet planning or researching, blue building, teal testing.
-    const HUES = { 'checking the plan': 'plan', 'looking up': 'plan', building: 'build', testing: 'check' } as const
+    const HUES = { 'checking the plan': 'plan', 'looking up': 'plan', filming: 'build', building: 'build', testing: 'check' } as const
     const hue = kind !== 'working' ? null : phase in HUES ? HUES[phase as keyof typeof HUES] : (['plan', 'build', 'check', 'check'] as const)[current] ?? 'build'
     // A failed test stops the run at Check, with Done still ahead; a run not checked, or a
     // proof gone stale, is done with Check left open, so the bar agrees with the "Done" header.
@@ -2475,8 +2934,8 @@ export const register: Register = on => {
     const clockText =
       elapsed !== null
         ? minutes(elapsed)
-        : s.isWaiting
-          ? minutes(Math.max(0, Math.floor((now - (s.waitingSince ?? now)) / 1000)))
+        : isAsked
+          ? minutes(Math.max(0, Math.floor((now - (askedAt ?? now)) / 1000)))
           : done === null
             ? null
             : minutes(length)
@@ -2563,19 +3022,19 @@ export const register: Register = on => {
         pass: 'inspector says it passed',
         fail: 'failed',
         unchecked: 'not checked',
-        stuck: 'builder stuck',
+        stuck: stuckWord,
       }
       const agentsText = (n: number) => `${n} agent${n === 1 ? '' : 's'}`
       const receipt =
         done === null || jobs.length > 0 || isBetween
           ? null
           : // The test row carries the verdict; the subline keeps time and team.
-            [proof?.verdict === undefined || proof?.verdict === null ? 'Team finished' : '', clock(length), agentsText(done.count)]
+            [isStuck ? 'Team stopped' : proof?.verdict === undefined || proof?.verdict === null ? 'Team finished' : '', clock(length), agentsText(done.count)]
               .filter(part => part !== '')
               .join(' · ')
       const note = s.isWaiting && s.questions.length > 0 ? `${s.questions.length} question${s.questions.length === 1 ? '' : 's'}` : null
-      const subline = s.isWaiting
-        ? `${s.inPicker ? 'Answer in the picker below' : 'Answer in chat'} · waiting ${minutes(Math.max(0, Math.floor((now - (s.waitingSince ?? now)) / 1000)))}`
+      const subline = isAsked
+        ? `${s.inPicker ? 'Answer in the picker below' : 'Answer in chat'} · waiting ${minutes(Math.max(0, Math.floor((now - (askedAt ?? now)) / 1000)))}`
         : // While the team row shows who works, the subline stays quiet.
           (receipt ?? (working > 0 ? (team.length > 0 ? '' : `${agentsText(working)} working`) : isBetween ? 'Checking what the team built' : 'Team finished'))
       const testText = proof === null ? null : (proof.test ?? 'not written yet')
@@ -2596,13 +3055,16 @@ export const register: Register = on => {
         stage: mood,
         doing: short(headline(false), 120),
         doingAt: shown.at,
+        ...(preview !== undefined || (shown.isFilm && rightNow === filmText) ? { isCount: true } : {}),
         clock: clockText,
         // Shown once a run has a team; before that the headline says enough.
         task: team.length === 0 || task === null ? null : short(task, 140),
         team: team.map(([id, job]) => {
           const role = ROLE[job.lane] ?? job.lane
           if (!running.has(id) && job.stopped === true && !isFolded) return { role: `${role} stopped`, state: 'stopped' as const }
-          return { role, state: running.has(id) ? ('run' as const) : ('done' as const) }
+          if (!running.has(id) && job.isBlocked === true && !isFolded) return { role: `${role} stuck`, state: 'stopped' as const }
+          // A film that waits for the person's word is neither done nor stopped.
+          return { role, state: running.has(id) || (job.isMidway === true && !isFolded) ? ('run' as const) : ('done' as const) }
         }),
         proof:
           proof === null || testText === null
@@ -2618,13 +3080,13 @@ export const register: Register = on => {
         steps: drawnSteps,
         stepAt,
         // When the verdict came or the wait began; else when the card first drew this stage.
-        stageAt: (kind === 'turn' ? s.waitingSince : kind === 'done' || kind === 'failed' ? proof?.doneAt : null) ?? stage.at,
+        stageAt: (kind === 'turn' ? askedAt : kind === 'done' || kind === 'failed' ? proof?.doneAt : null) ?? stage.at,
         now,
       }
       // The team in counts by role and state, in order of first start: "3 researchers done, 1 inspector working".
       const counts = new Map<string, number>()
       for (const [id, job] of team) {
-        const key = `${ROLE[job.lane] ?? job.lane}|${running.has(id) && asking.has(id) ? 'asking you' : running.has(id) ? 'working' : job.stopped === true ? 'stopped' : 'done'}`
+        const key = `${ROLE[job.lane] ?? job.lane}|${running.has(id) && asking.has(id) ? 'asking you' : running.has(id) ? 'working' : job.stopped === true ? 'stopped' : job.isBlocked === true ? 'stuck' : job.isMidway === true ? 'waiting' : 'done'}`
         counts.set(key, (counts.get(key) ?? 0) + 1)
       }
       const teamText = [...counts]
@@ -2685,8 +3147,8 @@ export const register: Register = on => {
           <Box columnGap={2} flexWrap="wrap">
             {team.slice(0, 5).map(([id, job], i) => (
               <Text>
-                <Text color={!running.has(id) ? (job.stopped === true ? 'error' : 'success') : asking.has(id) ? 'warning' : accent}>
-                  {!running.has(id) ? (job.stopped === true ? '✗' : '✓') : asking.has(id) ? '●' : (SPIN[(frame + i * 3) % SPIN.length] ?? '•')}
+                <Text color={!running.has(id) ? (job.stopped === true || job.isBlocked === true ? 'error' : job.isMidway === true ? 'warning' : 'success') : asking.has(id) ? 'warning' : accent}>
+                  {!running.has(id) ? (job.stopped === true || job.isBlocked === true ? '✗' : job.isMidway === true ? '●' : '✓') : asking.has(id) ? '●' : (SPIN[(frame + i * 3) % SPIN.length] ?? '•')}
                 </Text>
                 <Text weight={running.has(id) ? 'semibold' : 'regular'} dimColor={!running.has(id)}>{` ${ROLE[job.lane] ?? job.lane}`}</Text>
                 <Text dimColor>{` ${job.model}`}</Text>

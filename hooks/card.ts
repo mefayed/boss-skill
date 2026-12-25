@@ -25,6 +25,8 @@ export type CardModel = {
   // Beside it, what happens right now, and when that phrase last changed.
   doing: string
   doingAt: number | null
+  // A count with its time left: shown whole, and the team's names give way to it when there is no room for both.
+  isCount?: boolean
   clock: string | null
   task: string | null
   team: { role: string; state: 'run' | 'done' | 'stopped' }[]
@@ -166,13 +168,17 @@ export function cardSvg(model: CardModel): string {
     teamW = model.team.reduce((sum, member, i) => sum + (i > 0 ? 12 : 0) + (member.state !== 'run' ? widthOf(`✓ ${member.role}`, 12.5) : 11 + widthOf(member.role, 12.5)), 0)
   }
   const clock = model.clock ?? ''
+  const roomFor = () => R - 16 - teamW - (clock === '' ? 0 : 14 + widthOf(clock, 12.5)) - (TX + widthOf(model.stage, 16) + 8)
+  if (model.isCount === true && widthOf(model.doing, 16) > roomFor()) {
+    team = ''
+    teamW = 0
+  }
   if (team !== '' || clock !== '') {
     o.push(`<text x="${R}" y="28" text-anchor="end">${team}${clock === '' ? '' : `<tspan class="num"${team === '' ? '' : ' dx="14"'}>${esc(clock)}</tspan>`}</text>`)
   }
-  const headEnd = R - 16 - teamW - (clock === '' ? 0 : 14 + widthOf(clock, 12.5))
 
   // Headline left: the stage word, then what is happening now in the room that is left.
-  const doing = fit(model.doing, headEnd - (TX + widthOf(model.stage, 16) + 8), 16)
+  const doing = fit(model.doing, roomFor(), 16)
   o.push(`<text class="h" x="${TX}" y="28"><tspan class="w6 c">${esc(model.stage)}</tspan><tspan class="fade" ${enter(model.doingAt)} dx="8">${esc(doing)}</tspan></text>`)
 
   // The task and your test; a row with nothing to say stays empty, so the card keeps its height.

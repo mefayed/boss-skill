@@ -1,6 +1,8 @@
 export type BossLiveLane =
   | 'builder'
   | 'builder-deep'
+  // Makes 3D films and pictures; a builder in every rule.
+  | 'filmmaker'
   | 'errand'
   | 'inspector'
   | 'reader'
@@ -12,6 +14,10 @@ export type BossLiveLane =
   | 'outside'
   // A command boss ran in the background during a run (a dev server, a long test).
   | 'command'
+
+// Where a film agent's pictures go (null: no folder is known), when it last started drawing, and when it last stopped that itself.
+// `isJoined`: its agent began putting the drawn pictures together.
+export type BossLiveFilm = { dir: string | null; from?: number; stoppedAt?: number; isJoined?: true }
 
 export type BossLiveJob = {
   lane: BossLiveLane
@@ -25,12 +31,24 @@ export type BossLiveJob = {
   repos?: string[]
   // Its last run ended without an answer (interrupted, refused, an API error).
   stopped?: true
+  // Its last report said BLOCKED or NEEDS_CONTEXT.
+  isBlocked?: true
   // A Codex job's companion script and --cwd, from its launch: how the card asks its status.
   codex?: { script: string; cwd: string }
   // A reader's: the part files its brief's PARTS folder held, when the first was written, and those it opened whole.
   parts?: string[]
   partsAt?: number
   opened?: string[]
+  // A film agent's: its pictures, and whether its turn ended before the film did (it waits for the pictures, or handed a preview over).
+  film?: BossLiveFilm
+  isMidway?: true
+  // The board it works on, and an inspector's: every board it tries.
+  board?: string
+  boards?: string[]
+  // When it first started, over every time it was woken.
+  firstAt?: number
+  // A film agent's: the person let its preview go, or boss stopped it. It has no claim to the card.
+  isDropped?: true
 }
 
 export type BossLiveResult = 'PASS' | 'FAIL' | 'NOT CHECKED'
@@ -55,6 +73,10 @@ export type BossLiveProof = {
   offered: number | null
   kept: number | null
 }
+
+// One piece of work: its test, what it is for, what the person typed after /boss for it (`said`, shown before `task`), and a
+// line for each ask, goal and test it was started with (`words`). `ask`: `ask.count` when it started; a film's, when it ended or handed its preview over.
+export type BossLiveBoard = { proof: BossLiveProof | null; task: string | null; said: string | null; words: string; ask: number }
 
 export type BossLiveQuestion = {
   text: string
@@ -81,6 +103,14 @@ export type BossLiveState = {
   hadRun: boolean
   // What this run is for, from the builder brief's GOAL line; null until one comes.
   task: string | null
+  // The person's words after the /boss that started this run: shown before `task`.
+  said: string | null
+  // The board on the card (its proof, task and said are the ones above), and the others: a film has one of its own, named
+  // by its agent; all other work shares the one it started on.
+  card: { id: string; words: string; ask: number }
+  shelf: Record<string, BossLiveBoard>
+  // The person's last new ask: how many so far, its words, and whether they typed it after /boss.
+  ask: { count: number; words: string; isNamed: boolean }
 }
 
 // Boss's learning: whether boss runs in this session, and what this turn did.

@@ -144,10 +144,10 @@ function section(text: string): string | null {
 const lessonLines = (text: string) =>
   text.split('\n').map(line => line.trim().replace(/^[-*]\s+/, '')).filter(line => /^[Ww]hen\s/.test(line))
 
-// Untagged and [all] lessons reach every lane; [builder] reaches both builder lanes.
+// Untagged and [all] lessons reach every lane; [builder] reaches both builder lanes and the film agent.
 function isForLane(line: string, lane: BossLiveLane): boolean {
   const tags = [...line.matchAll(/\[(builder|inspector|errand|all)\]/g)].map(match => match[1])
-  return tags.length === 0 || tags.includes('all') || tags.includes(lane === 'builder-deep' ? 'builder' : lane)
+  return tags.length === 0 || tags.includes('all') || tags.includes(lane === 'builder-deep' || lane === 'filmmaker' ? 'builder' : lane)
 }
 
 // Words that say nothing about a brief's subject, its own labels included.

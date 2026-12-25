@@ -18,7 +18,7 @@ Read when SKILL.md's inspect trigger fires: at step 6 after each finished piece 
 - It replaces your own step-6 decisive re-run and the migration round-trip: you run neither unless the inspector reports them NOT CHECKED, is unavailable, or its verdict is discarded.
 - It does not replace the step-4 diff read or the all-gates run for security, data, migrations, concurrency or cross-cutting work.
 - It runs once the diff is final: after review and after any step-5 fix.
-- The tree stays quiet for the whole inspection, from phase 1 until the baseline re-check. Dispatch only when no builder, Codex implementer or edit of yours is live on this tree, and make no edits until it reports. Parallel units are inspected after all of them have landed and been reviewed, one inspector at a time.
+- The tree stays quiet for the whole inspection, from phase 1 until the baseline re-check. Dispatch only when no builder, Codex implementer or edit of yours is live on this tree, and make no edits until it reports. A film agent drawing its pictures is not live on it: they lie outside the repo, and the film file its brief names is the one change it may land meanwhile. Parallel units are inspected after all of them have landed and been reviewed, one inspector at a time.
 - Queues: one inspection per finished piece the person can try, never per subtask. Its ASK is their words verbatim; its CONTRACT lists every subtask's contract, plus one check feeding a producer's real output to its consumer when that interface changed. Until then the report says `built, not tried`.
 
 ## Dispatch
