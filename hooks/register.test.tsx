@@ -5,7 +5,7 @@ import type { ModelCompleteResult, On } from 'claude-code'
 import { outsideRun } from './boss-text'
 import { cardSvg, type CardModel } from './card'
 import { shipsOf } from './guard'
-import { offersShip } from './learn'
+import { offersShip, SIDE_BY_SIDE_SHAPE } from './learn'
 
 const BAND = {
   plugin: 'boss',
@@ -5062,6 +5062,34 @@ test('LB1: a plain brief starts the light builder, deep the deep one; both come 
   await $.session.start({ cwd: '/repo', surface: 'vscode' } as never)
   await spawn($, 'boss:builder', 'f')
   expect(types().at(-1)).toBe('boss:builder-light')
+})
+
+test('SS1: every builder brief ends by asking for checks side by side; other agents and a resume do not', async ($, on) => {
+  const { spawned } = await lighter($, on)
+  const asks = () => spawned.at(-1)!.prompt.split('CHECKS: run independent checks at the same time').length - 1
+  for (const type of ['boss:builder', 'boss:builder-deep']) {
+    await spawn($, type, type)
+    expect(asks()).toBe(1)
+    expect(spawned.at(-1)!.prompt).toMatch(/build folder run one by one\.$/)
+  }
+  // A builder that keeps its full type gets it too.
+  await spawn($, 'boss:builder', 'full', undefined, 'TOOLS: the x skill')
+  expect([spawned.at(-1)!.subagentType, asks()]).toEqual(['boss:builder', 1])
+  await spawn($, 'boss:errand', 'e')
+  expect(asks()).toBe(0)
+  await spawn($, 'boss:inspector', 'inspector d')
+  expect(asks()).toBe(0)
+  await resume($, 'boss:builder', 'Add login', 'Fix the 404.')
+  expect(asks()).toBe(0)
+})
+
+test('SS2: the command shape the line gives passes the guard for a builder, and hides no push', async ($, on) => {
+  await lighter($, on)
+  const id = await spawn($, 'boss:builder', 'a')
+  const shape = (check: string) => SIDE_BY_SIDE_SHAPE.replace('FOLDERS', 'packages/*').replace('CHECK', check)
+  expect(await bash($, shape('node check.js'), id)).toBeUndefined()
+  expect(await bash($, shape('npm test'), id)).toBeUndefined()
+  expect(await bash($, shape('git push origin main'), id)).toContain('git push')
 })
 
 for (const [what, brief] of [

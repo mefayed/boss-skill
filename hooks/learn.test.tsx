@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
+import { SIDE_BY_SIDE } from './learn'
 
 const NUDGE =
   'Boss: if this message corrects you or states a like, dislike or standing preference, save or sharpen the lesson (global or project) and read it back before saying learned.'
@@ -29,7 +30,8 @@ function world(on: On, files: Record<string, { text: string; at?: number }> = {}
     return { value: inside.map(([path, f]) => ({ name: path.slice(e.path.length + 1), kind: 'file' as const, size: f.text.length, mtimeMs: f.at ?? 0, isLink: false })) }
   })
   on('agent.spawn', (_, e) => {
-    prompts.push(e.prompt)
+    // These tests are about lessons; SS1 in register.test.tsx holds the line every builder brief ends with.
+    prompts.push(e.prompt.replace(`\n\n${SIDE_BY_SIDE}`, ''))
     return { model: 'claude-sonnet-4-5', agentId: `${e.description}-id` }
   })
   on('tool.call', () => ({ result: {} }))

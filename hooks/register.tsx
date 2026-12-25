@@ -6,7 +6,7 @@ import { LIGHT_TOOLS, namesMore, outsideRun, readContract, readInspection, readQ
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
 import { filmFolder, filmWords, isDrawing, isDrawn, isPreviewStop, lookAt, NAME_FOLDER, PICTURES } from './film'
 import { bashRule, clean, inRoots, inScratch, parse, scratchRoot, shipsOf, within, type Roots, type Segment } from './guard'
-import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, HAND_BACK, HANDOFF_FAILED, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, isNoted, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, offersShip, OPEN_NUDGE, OWN_BACK, OWN_BIG, PUSH_UNREAD, REWRITE, overBudget, places, readNow, recall, repoLines, replyProblem, resultText, SAVE_FAILED, SAVE_NOTES, SHIP_ASK, SHIP_UNREAD, SHIPPED_UNREAD, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, TRIAGE_DUE, withLessons, withoutCode } from './learn'
+import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, HAND_BACK, HANDOFF_FAILED, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, isNoted, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, offersShip, OPEN_NUDGE, OWN_BACK, OWN_BIG, PUSH_UNREAD, REWRITE, overBudget, places, readNow, recall, repoLines, replyProblem, resultText, SAVE_FAILED, SAVE_NOTES, SHIP_ASK, SHIP_UNREAD, SHIPPED_UNREAD, SIDE_BY_SIDE, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, TRIAGE_DUE, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -2078,7 +2078,7 @@ export const register: Register = on => {
     // Boss's own builder starts light unless its brief names a connector or skill. A workflow's or a team's keeps its type.
     // A provider is named with its source: `boss@synced`.
     const isOurs = lane !== undefined && isBuilder(lane) && e.provider.plugin.split('@')[0] === $.plugin.name && !e.fork && e.workflow === undefined && e.isTeammate === undefined
-    const full = { ...e, prompt, subagentType: e.subagentType.replace(LIGHT, '$1') }
+    const full = { ...e, prompt: lane === 'builder' || lane === 'builder-deep' ? `${prompt}\n\n${SIDE_BY_SIDE}` : prompt, subagentType: e.subagentType.replace(LIGHT, '$1') }
     const light = isOurs && !(await needsFull($, prompt)) ? startable.get(lane) : undefined
     const isUnknown = (why: string) => /names no agent|agent type .* not found/i.test(why)
     const refused = (error: unknown): AgentSpawnResult => {

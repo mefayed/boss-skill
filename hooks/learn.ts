@@ -43,6 +43,11 @@ export const SHIP_ASK =
 // Beside a task's first edit or agent when the chat shows no triage line: the model tends to write it in its thinking.
 export const TRIAGE_DUE =
   'Boss: no `triage:` line found in your reply text for this task. One in your thinking does not count: the person never sees it. Write it now as plain reply text, before your next call: `triage: dispatch`, `triage: inline` or `triage: errand`. For a build, add the `adding:` line.'
+// Said in the brief, because the same words in the builder's own rules were not followed. It gives the command:
+// a builder's own tries hit the macOS `xargs -I` limit and the guard's refusal of files named in a loop. No `sh -c`,
+// so the guard still reads the check itself.
+export const SIDE_BY_SIDE_SHAPE = `set -o pipefail; for d in FOLDERS; do (cd "$d" && CHECK 2>&1 | tail -20 | sed "s|^|$d: |"; echo "$d exit $?") & done; wait`
+export const SIDE_BY_SIDE = `CHECKS: run independent checks at the same time, not one after another, and collect every result. This shape does it, with at most 8 folders in one loop and no log file per check: \`${SIDE_BY_SIDE_SHAPE}\`. Checks that share a port, a database or a build folder run one by one.`
 export const NEED_REPO = 'boss-live: add REPO: <absolute path> to the brief'
 export const INSPECTOR_BRIEF =
   "boss-live: inspector brief needs REPO: <absolute path> and ASK: (the person's messages, verbatim, from the run file), plus SCRATCH: and the READ-ONLY line, nothing else; CONTRACT, BASELINE and REQUIRED go in the second message (inspect.md)"
