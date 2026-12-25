@@ -75,8 +75,6 @@ It also triggers on plain coding tasks without the slash command. The phrases yo
 
 Directives last for the session until you countermand them. Boss also remembers standing preferences through Claude Code's own memory: say a preference once, or correct it twice, and it applies in future sessions too. Traits about you (not repo facts) are also offered as a line for your personal instructions file, so they travel across projects. Secrets are never stored.
 
-Boss can also remember how to test your app. After a run that worked it out, it offers once, in one line, to keep a short note for that project: how to start the app, reach each screen and where the test login lives, never its value. It saves the note only if you say yes, and from then on corrects a line when that step changes. Without a yes nothing is kept, and boss doesn't offer again in that chat. Say "don't offer that" and it stops for good.
-
 ## Why
 
 Small, local work stays in your chat. Bigger work goes to a builder subagent on Haiku, Sonnet or Opus, each in its own isolated context, so your main chat stays lean. Before a decision that's expensive to undo, boss asks a Fable advisor. No Fable on your plan? Boss uses Opus wherever it would use Fable and says so once. When an approach needs proof, it runs a debate across Claude models.
@@ -250,9 +248,9 @@ Boss is markdown only. It has no server, makes no network calls of its own and c
 
 - **No scripts, nothing automatic.** Boss sends nothing to its author. What it saves on your machine is listed under Memory below and on the privacy page.
 - **Subagents** run inside your Claude Code session, on your own Anthropic account, like any other subagent. They run the commands a task needs (tests, builds, searches) in your repo.
-- **The inspector** runs your app's real entry point (the CLI, localhost requests, playwright-cli if available) against scratch copies of your repo, or against a test address you name yourself. It runs on your own account like any other subagent.
+- **The inspector** runs your app's real entry point (the CLI, localhost requests, playwright-cli if available) against scratch copies of your repo. It runs on your own account like any other subagent.
 - **Claude models only.** This edition calls no other AI vendor.
-- **Memory.** When you state a standing preference ("keep reports short"), boss saves it to Claude Code's own auto-memory on your machine. It offers a one-line addition to your personal instructions file and writes it only if you say yes. The note on how to test your app is also saved only after your yes. It never stores secrets. The handoff is separate: `/boss:handoff` only prints a checkpoint in chat for you to keep. Boss does not store or read it. Upgrading from 1.21–1.23: delete the `boss-handoff` memory file and its "Boss handoff pending" line from your project's memory folder; boss no longer reads or removes them.
+- **Memory.** When you state a standing preference ("keep reports short"), boss saves it to Claude Code's own auto-memory on your machine. It offers a one-line addition to your personal instructions file and writes it only if you say yes. It never stores secrets. The handoff is separate: `/boss:handoff` only prints a checkpoint in chat for you to keep. Boss does not store or read it. Upgrading from 1.21–1.23: delete the `boss-handoff` memory file and its "Boss handoff pending" line from your project's memory folder; boss no longer reads or removes them.
 
 ## Requirements
 

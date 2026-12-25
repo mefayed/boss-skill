@@ -44,13 +44,13 @@ Phase 2 (SendMessage, same agent):
 
 `CONTRACT: the step-1 contract as written, FIRST HUMAN TEST line first`  
 `BASELINE: <step-3 recorded HEAD commit; with nothing built this session, the current HEAD commit for uncommitted work; with no git, the path of the saved before-state>`  
-`` ACCESS: <run command; where the test login lives; any test address the person named; `KNOWN STEPS:` the project's `app-testing` note, body word for word; or none> ``  
+`ACCESS: <run command, or none>`  
 `` REQUIRED: first human test; press; `needs a try: <reader row, word for word>` for each; specialist: <area> for each of auth/permissions, migration, concurrency that your step-4 diff read found touched, and `specialist: security` for security or CVE work (none → omit); `failed-if: <the built plan's failed if line, word for word>` for a build from a debate winner or challenge plan (the challenge's final version wins) ``
 
 SendMessage cannot reach the same agent ("could not be resumed", seen in headless runs): dispatch a fresh inspector with one brief — FIRST HUMAN TEST (the recorded phase-1 line, word for word), then ASK, REPO, SCRATCH, the READ-ONLY line, CONTRACT, BASELINE, ACCESS and REQUIRED. The test stays frozen because you hold it. It counts as the same inspector run; say "inspector resumed as a fresh agent" in the report.
 
 REQUIRED is a list of area names (plus the `failed-if` row's plan line, word for word), never your reasoning about them.
-Never add a GOAL, a paraphrase, the builder's report, your review notes, your theory of cause, or the files you expect it to look at. Leave a wrong theory of cause in the ASK: the inspector tests the symptom. Never tell it what it may not check, or that someone else covers a check: what it cannot run safely, it reports NOT CHECKED itself. A test login the person gave only in chat: ACCESS carries it as given, never the run file; gone after a compaction → ask for it once more.
+Never add a GOAL, a paraphrase, the builder's report, your review notes, your theory of cause, or the files you expect it to look at. Leave a wrong theory of cause in the ASK: the inspector tests the symptom. Never tell it what it may not check, or that someone else covers a check: what it cannot run safely, it reports NOT CHECKED itself.
 
 ## After it replies
 1. Re-take the run baseline and compare it with the one taken just before dispatch. If content, HEAD, refs or stash changed:
@@ -66,12 +66,6 @@ Never add a GOAL, a paraphrase, the builder's report, your review notes, your th
    - It does not reproduce from fresh state: report "inspector FAIL not reproduced: <setup>; <command>". Your own real-path run is then the evidence.
    - The FAIL comes from reading the ask differently than the contract did, and the product does what the contract says: it stays a FAIL. Report one line per failing check: `Still failing by the inspector's reading: it expected <X>, you get <Y>`, then the person's own words if they chose <Y> in this task. A FAIL that reproduces against the contract is a defect, never this line. Never call it passed, settled or accepted yourself; only the person settles it.
 7. Rounds are counted per inspection. Each gets at most two fix rounds (step 5's bounce, then the opus takeover) and three inspector runs. Still FAIL after the takeover: stop and ask the user (Failure handling), with the failing setup, command and output, and what was tried.
-8. The testing note (SKILL's Memory), whatever the verdict, also after inline work you tested yourself, from your own commands. Source: the reply's STEPS line, never memory or a guess.
-   - No note yet: put the steps that worked in the run file and offer them once in the report, per SKILL's Memory. On the user's yes write the note, its top line `kept with the user's yes; last worked <date>`.
-   - A note with that top line: correct it in place, without asking again. `as given` → change nothing but the date. A changed step → replace that line, never add a second one or a history. A note without that top line: read it, but offer the correction the same way before you change it.
-   - A step the change under test broke is a FAIL, not a changed step: leave the line.
-   - It holds only how to start, reach and sign in, one line a step, under that top line. Never what counts as correct, a result, a bug, or a login's value. Over budget: join lines of screens this change did not touch, keeping every step.
-   - A discarded verdict changes nothing.
 
 ## Release read — once, before a push, merge, ship or deploy
 1. Size and base, per repo. The size is the whole unshipped change, earlier chats' commits included: the changed lines git counts between the base and the working tree, plus the lines of untracked files it does not ignore, never your own edit. The base is the merge base of HEAD and what the change ships onto:
