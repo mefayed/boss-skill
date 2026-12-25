@@ -2,7 +2,7 @@
   "name": "boss",
   "displayName": "Boss",
   "description": "Type a plain coding task. boss adds the steps an expert would add unasked, sends each part to the right Claude model, has a fresh model try the result, and reports what it did not check.",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "author": {
     "name": "Mohamed Fayed",
     "url": "https://github.com/mefayed"
@@ -11,5 +11,5 @@
   "license": "Apache-2.0",
   "keywords": ["code-quality", "testing", "code-review", "model-routing", "subagents", "debate"],
   "icon": "./.claude-plugin/icon.png",
-  "privacyPolicyUrl": "https://github.com/mefayed/boss-skill/blob/main/PRIVACY.md"
+  "privacyPolicyUrl": "https://github.com/mefayed/boss-skill/blob/directory/PRIVACY.md"
 }
