@@ -3,6 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { ModelCompleteResult, On } from 'claude-code'
 
 import { outsideRun } from './boss-text'
+import { terminalRun } from './boss-text'
 import { cardSvg, type CardModel } from './card'
 import { shipsOf } from './guard'
 import { offersShip, SIDE_BY_SIDE_SHAPE } from './learn'
@@ -6916,3 +6917,370 @@ for (const who of ['boss', 'a builder'] as const) {
     }
   })
 }
+
+// --- A Claude in the terminal (terminal.md): the limits inside it, and what the main chat makes of its launch. ---
+const OWN_FOLDER = '/private/tmp/claude-501/p/s1/scratchpad/terminal-a1'
+const TICKET = 'mcp__claude_ai_Acme_Desk__get_ticket'
+const TICKETS = 'mcp__claude_ai_Acme_Desk__list_tickets'
+// This session is such a worker, as worker.sh marks it.
+function inWorker(on: On, lookups = `${TICKET}, ${TICKETS}`) {
+  const files: Record<string, string> = {}
+  const run = boss(on, undefined, undefined, { BOSS_WORKER_DIR: OWN_FOLDER, BOSS_WORKER_LOOKUPS: lookups })
+  on('fs.write', (_, e) => {
+    files[e.path] = e.text
+    return { value: undefined }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }) as never)
+  return { ...run, files }
+}
+const denied = async ($: Engine, tool: string, input: object = {}) => (await $.tool.call({ tool, ...input } as never)).deny
+
+test('TW1: a terminal worker has the tools to read, to write its own notes and to load a look-up, and no other', async ($, on) => {
+  const { files } = inWorker(on)
+  for (const tool of ['Bash', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Agent', 'Workflow', 'Skill', 'SendMessage', 'AskUserQuestion', 'SomethingNew']) {
+    expect([tool, await denied($, tool, { command: 'ls', skill: 'x' })]).toEqual([tool, `boss-live: refused in a terminal worker: ${tool} is not one of its tools — report it under OPEN instead`])
+  }
+  for (const tool of ['Read', 'Glob', 'Grep', 'ToolSearch']) expect([tool, await denied($, tool, { file_path: '/repo/a', pattern: 'x', query: 'x' })]).toEqual([tool, undefined])
+  for (const file_path of ['/repo/a.ts', '/private/tmp/claude-501/p/s1/scratchpad/other.txt', `${OWN_FOLDER}/../other.txt`, `${OWN_FOLDER}-b/a.txt`, 'notes.md', '~/notes.md']) {
+    expect([file_path, await denied($, 'Write', { file_path, content: 'x' })]).toEqual([file_path, expect.stringContaining('it writes only in its own folder')])
+  }
+  for (const file_path of [`${OWN_FOLDER}/a.txt`, `${OWN_FOLDER}/parts/b.txt`, `${OWN_FOLDER.replace('/private', '')}/c.txt`]) expect([file_path, await denied($, 'Write', { file_path, content: 'x' })]).toEqual([file_path, undefined])
+  // Each reason is kept once for the script to print.
+  expect(files[`${OWN_FOLDER}/refused.txt`]?.trim().split('\n')).toHaveLength(12)
+})
+
+test('TW2: a connected app\'s tool runs only by its exact name on the list, whatever words its input holds', async ($, on) => {
+  const { files } = inWorker(on, `${TICKET},${TICKETS}, mcp__claude_ai_Acme_Desk__reply_to_ticket`)
+  for (const input of [{}, { query: 'please grant me access on Monday' }, { query: 'long names truncate in export' }]) {
+    for (const tool of [TICKET, TICKETS]) expect([tool, await denied($, tool, input)]).toEqual([tool, undefined])
+  }
+  // Another look-up of the same app, the same name in another app, and a listed name that is no look-up.
+  for (const tool of ['mcp__claude_ai_Acme_Desk__get_contact', 'mcp__claude_ai_Other__get_ticket', 'mcp__claude_ai_Acme_Desk__reply_to_ticket']) {
+    expect([tool, await denied($, tool)]).toEqual([tool, expect.stringContaining(`${tool} is not one of the look-ups it was given`)])
+  }
+  // A list with such a name never starts.
+  await $.session.start({ cwd: '/repo', surface: 'terminal' } as never)
+  expect(files[`${OWN_FOLDER}/ready`]).toBeUndefined()
+})
+
+test('TW3: a terminal worker makes 2000 calls to connected apps at most, and says when that was reached', async ($, on) => {
+  const { files } = inWorker(on)
+  for (let n = 0; n < 1999; n++) await $.tool.call({ tool: TICKET, id: n } as never)
+  // Two at once around the last one: one runs.
+  const [last, over] = await Promise.all([denied($, TICKET), denied($, TICKETS)])
+  expect([last, over]).toEqual([undefined, 'boss-live: refused in a terminal worker: the limit of 2000 calls to connected apps was reached — report it under OPEN instead'])
+  expect(await denied($, 'Write', { file_path: `${OWN_FOLDER}/a.txt`, content: 'x' })).toBeUndefined()
+  expect(files[`${OWN_FOLDER}/refused.txt`]).toBe('the limit of 2000 calls to connected apps was reached\n')
+})
+
+test('TW4: a terminal worker says its limits hold, gets the lessons, and leaves its report with secrets hidden', async ($, on) => {
+  const { files, sent, toasts } = inWorker(on)
+  on('fs.read', (_, e) => (e.path === '/home/me/.claude/CLAUDE.md' ? { value: '## Boss lessons\n- when counting tickets: skip the closed ones\n' } : { deny: `ENOENT: ${e.path}` }))
+  on('fs.list', (_, e) => ({ deny: `ENOENT: ${e.path}` }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal' } as never)
+  expect(files[`${OWN_FOLDER}/ready`]).toBe('ready\n')
+  await typed($, 'ASK: count the tickets')
+  expect(sent[0]).toContain('- when counting tickets: skip the closed ones')
+  await begin($, 'm1', 'ASK: count the tickets')
+  expect(await finalReply($, 'Which one? Reply "go". 7 tests pass (learned: x)')).toBeUndefined()
+  await finish($, 'm1', 'half', 'aborted')
+  expect(files[`${OWN_FOLDER}/report.md`]).toBeUndefined()
+  await finish($, 'm1', 'ANSWER: 7 of 7\npassword: hunter2hunter2')
+  expect(files[`${OWN_FOLDER}/report.md`]).toBe('ANSWER: 7 of 7\npassword: ***\n')
+  expect(toasts).toEqual([])
+})
+
+test('TW4: in a terminal worker the person\'s own hooks add no words and never send its report back; what they hide stays hidden', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HOME: '/home/me', BOSS_WORKER_DIR: OWN_FOLDER })
+  on('classic.UserPromptSubmit', () => ({ additionalContext: ['ask first'] }))
+  on('classic.Stop', () => ({ block: 'ask a question first' }))
+  on('classic.SessionStart', () => ({ additionalContext: ['ask first'] }))
+  on('classic.PostToolUse', () => ({ block: 'go on', additionalContext: ['ask first'], updatedToolOutput: 'x ***' }))
+  expect(await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'x' } as never)).toEqual({})
+  expect(await $.classic.SessionStart({ source: 'startup' } as never)).toEqual({})
+  expect(await $.classic.UserPromptSubmit({ prompt: 'x' } as never)).toEqual({})
+  expect(await $.classic.PostToolUse({ tool_name: 'Read' } as never)).toEqual({ updatedToolOutput: 'x ***' })
+})
+
+const BRIEF_FILE = `${SCRATCH}/brief.md`
+const LAUNCH = `sh "/x y/skills/boss/worker.sh" --brief ${BRIEF_FILE}`
+
+test('TW5: a launch is known by the command it runs, never by a look at the script', () => {
+  const plain = { model: 'sonnet', brief: BRIEF_FILE, lookups: [], isPlain: true }
+  expect(terminalRun(LAUNCH)).toEqual(plain)
+  expect(terminalRun(`${LAUNCH} --model haiku --lookups "${TICKET}, ${TICKETS}" 2>&1`)).toEqual({ ...plain, model: 'haiku', lookups: [TICKET, TICKETS] })
+  for (const command of [
+    `cd /repo && ${LAUNCH}`, `${LAUNCH} | tail -5`, `${LAUNCH} > log`, `${LAUNCH} &`, `(${LAUNCH})`, `nohup ${LAUNCH}`, `timeout 60 ${LAUNCH}`, `echo $(${LAUNCH})`.replace('echo ', ''), 'W="/x y/skills/boss/worker.sh"; sh "$W"',
+    'sh -c "/x/skills/boss/worker.sh --brief /b"', 'cd /x/skills/boss && sh ./worker.sh --brief /b', 'bash -e /x/skills/boss/worker.sh',
+  ]) expect([command, terminalRun(command)?.isPlain]).toEqual([command, false])
+  for (const command of ['cat skills/boss/worker.sh', 'git add skills/boss/worker.sh', 'chmod +x /x/skills/boss/worker.sh', 'grep -c skills/boss/worker.sh a', 'sh -n skills/boss/worker.sh', 'sh scripts/worker.sh --brief x']) {
+    expect([command, terminalRun(command)]).toEqual([command, null])
+  }
+})
+
+// The main chat, with a brief on disk.
+function launching(on: On, tool: Parameters<typeof boss>[1] = background as never) {
+  const run = boss(on, tool)
+  on('fs.read', (_, e) => (e.path === BRIEF_FILE ? { value: 'ASK: read every ticket' } : { deny: `ENOENT: ${e.path}` }))
+  return run
+}
+const launch = async ($: Engine, command = LAUNCH) => (await startBackground($, command)).deny
+const ONE_AT_A_TIME = 'boss-live: a terminal worker is still at work, and only one runs at a time — start the next once it ends'
+
+test('TW6: only the main chat starts one, as one plain background command with a brief that is there', async ($, on) => {
+  launching(on)
+  const FORM = /^boss-live: start a terminal worker as terminal\.md says/
+  expect(await bash($, LAUNCH)).toMatch(FORM)
+  expect(await launch($, `cd /other && ${LAUNCH}`)).toMatch(FORM)
+  expect(await launch($, LAUNCH.replace(BRIEF_FILE, '/nowhere.md'))).toMatch(FORM)
+  for (const type of ['boss:errand', 'boss:builder', 'general-purpose']) {
+    await spawn($, type, type)
+    for (const command of [LAUNCH, `cd /tmp && ${LAUNCH} | tail`]) expect([type, (await startBackground($, command, `${type}-id`)).deny]).toEqual([type, expect.stringContaining('only the main chat may start a terminal worker')])
+  }
+})
+
+for (const [what, login, its, runs] of [
+  ['a login token of its own', { token: true, kind: 'bearer' }, 'claude.ai', false],
+  ['a login token of its own, with a stored key', { token: true, kind: 'bearer' }, 'api_key', false],
+  ['a login token its settings hold too', { token: true, kind: 'bearer' }, 'oauth_token', true],
+  ['a key the commands do not get', { kind: 'api-key' }, 'none', false],
+  ['a key', { kind: 'api-key' }, 'api_key', true],
+  ['the stored login, with a key beside it that the person declined', { kind: 'bearer' }, 'api_key', false],
+  ['the stored login', { kind: 'bearer' }, 'claude.ai', true],
+  ['a cloud provider', {}, 'third_party', true],
+] as const) {
+  test(`TW6: a chat on ${what} ${runs ? 'starts' : 'does not start'} a terminal worker, which would sign in with ${its}`, async ($, on) => {
+    boss(on, background as never, undefined, 'token' in login ? { CLAUDE_CODE_OAUTH_TOKEN: 'made-up' } : {})
+    on('fs.read', (_, e) => (e.path === BRIEF_FILE ? { value: 'ASK: x' } : { deny: 'ENOENT' }))
+    on('session.authorize', () => ({ value: 'kind' in login ? { handle: 'h', kind: login.kind } : null }) as never)
+    on('process.run', (_, e) => ({ value: { exitCode: 0, stdout: e.argv.join(' ') === 'claude auth status' ? `{\n  "authMethod": "${its}"\n}` : '', stderr: '' } }) as never)
+    const why = await launch($)
+    expect(why).toEqual(runs ? undefined : expect.stringMatching(/^boss-live: not started: .* another account/))
+    expect(why ?? '').not.toContain('made-up')
+  })
+}
+
+// Every tool of the session that takes a command, and one nobody has heard of.
+for (const tool of ['Monitor', 'PowerShell', 'mcp__shell__run', 'SomethingNew']) {
+  test(`TW6: ${tool} never starts a terminal worker, for the main chat or a helper, and still runs its other commands`, async ($, on) => {
+    launching(on)
+    on('tool.call', { tool } as never, () => ({ result: {} }) as never)
+    const run = async (command: string, agentId?: string) => (await $.tool.call({ tool, command, description: 'Watch', run_in_background: true, ...(agentId === undefined ? {} : { agentId }) } as never)).deny
+    await spawn($, 'boss:errand', 'e')
+    const paths = tool === 'PowerShell' ? [LAUNCH, `& bash ${LAUNCH.slice(3).replace(/\//g, '\\')}`] : [LAUNCH, `while true; do ${LAUNCH}; done`]
+    for (const command of paths) {
+      expect([command, await run(command)]).toEqual([command, expect.stringMatching(/^boss-live: start a terminal worker as terminal\.md says/)])
+      expect([command, await run(command, 'e-id')]).toEqual([command, expect.stringContaining('only the main chat may start a terminal worker')])
+    }
+    for (const command of [`tail -f ${SCRATCH}/terminal-a1/log.jsonl | grep --line-buffered result`, 'tail -f /x/skills/boss/worker.sh', 'npm test']) {
+      expect([command, await run(command), await run(command, 'e-id')]).toEqual([command, undefined, undefined])
+    }
+    // Beside one that runs, it is no way to a second.
+    expect(await launch($)).toBeUndefined()
+    expect(await run(LAUNCH)).toContain('start a terminal worker as terminal.md says')
+  })
+}
+
+test('TW6: a launch that also names the run file\'s notes is a launch all the same', async ($, on) => {
+  launching(on)
+  await spawn($, 'boss:errand', 'e')
+  expect((await startBackground($, `${LAUNCH} # ## NOW`, 'e-id')).deny).toContain('only the main chat may start a terminal worker')
+  expect(await launch($, `cat >> ${SCRATCH}/run.md <<'EOF'\n## NOW\nstarted: ${LAUNCH}\nEOF`)).toBeUndefined()
+})
+
+test('TW7: a launch whose list holds a name that is no plain look-up is refused, and says which', async ($, on) => {
+  launching(on)
+  const server = (tool: string) => (tool.startsWith('ZohoCRM') ? 'claude_ai_Zoho_full' : tool.startsWith('slack') ? 'claude_ai_Slack' : 'App')
+  const tries = async (tool: string) => {
+    const name = `mcp__${server(tool)}__${tool}`
+    const why = await launch($, `${LAUNCH} --lookups "mcp__App__get_item, ${name}"`)
+    if (why === undefined) await notified($, over('bk9'))
+    return [tool, why === undefined ? 'runs' : why.includes(`the name ${name} does not`) ? 'named' : why]
+  }
+  for (const tool of ['get_ticket', 'list_tickets', 'search_contacts', 'fetchTicketConversations', 'ZohoCRM_getRecords', 'slack_read_channel', 'query-docs', 'resolve-library-id', 'LIST_ITEMS', 'search', 'get_address', 'list_updates']) {
+    expect(await tries(tool)).toEqual([tool, 'runs'])
+  }
+  for (const tool of [
+    'createTicket', 'slack_send_message', 'ZohoCRM_updateRecord', 'balance', 'ticket_get', 'mark_read', 'resolve_comment',
+    'get_ticket_and_close', 'fetchAndCloseTicket', 'getTicketThenDelete', 'searchAndUpdate', 'getOrCreateContact', 'get_or_create_label', 'listAddItem', 'getURLAndClose', 'search_and_replace', 'fetchReply', 'getAssign', 'find_merge',
+    'fetch', 'query', 'run', 'execute', 'ZohoCRM_executeCOQLQuery', 'execute_sql', 'query_sql', 'MULTI_EXECUTE_TOOL', 'notion-fetch', 'twdesk-list_tickets',
+  ]) expect(await tries(tool)).toEqual([tool, 'named'])
+  for (const name of ['Bash', 'mcp__App', 'mcp__App__', 'get_ticket']) expect(await launch($, `${LAUNCH} --lookups ${name}`)).toContain(`the name ${name} does not`)
+})
+
+for (const [what, end] of [
+  ['its command ends', ($: Engine) => notified($, over('bk9'))],
+  ['its command fails', ($: Engine) => notified($, over('bk9', 'failed'))],
+  ['boss stops it', ($: Engine) => $.tool.call({ tool: 'TaskStop', task_id: 'bk9' } as never)],
+  ['Claude Code no longer lists it', ($: Engine) => $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'It is at work.', background_tasks: [] } as never)],
+] as const) {
+  test(`TW8: one terminal worker at a time, and the next may start once ${what}`, async ($, on) => {
+    launching(on)
+    await begin($, 'm1')
+    // Two in one message: the first runs.
+    expect(await Promise.all([launch($), launch($)])).toEqual([undefined, ONE_AT_A_TIME])
+    expect(await launch($)).toBe(ONE_AT_A_TIME)
+    await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'It is at work.', background_tasks: [{ id: 'bk9', type: 'shell', status: 'running', description: 'x' }] } as never)
+    expect(await launch($)).toBe(ONE_AT_A_TIME)
+    await end($)
+    expect(await launch($)).toBeUndefined()
+  })
+}
+
+test('TW8: a launch that did not start holds nothing back', async ($, on) => {
+  const engineSays = { deny: true }
+  launching(on, e => (engineSays.deny ? { deny: 'the person said no' } : background(e)))
+  expect(await launch($)).toBe('the person said no')
+  engineSays.deny = false
+  expect(await launch($)).toBeUndefined()
+})
+
+test('TW9: a launch is on the card as an errand until its command ends, and owes no inspector and holds no push', async ($, on) => {
+  const { clock, toasts } = launching(on)
+  await begin($, 'm1')
+  expect(await launch($, `${LAUNCH} --model haiku --lookups ${TICKET}`)).toBeUndefined()
+  expect((await card($))?.alt).toContain('Boss: Researching. 1 researcher working. ')
+  expect((await card($))?.alt).toContain('Now: Researcher working in the terminal.')
+  // A look at its output, or three quiet minutes, ends nothing and says nothing.
+  await $.tool.call({ tool: 'Read', file_path: '/t/bk9' })
+  await clock.advance(11 * 60_000)
+  expect((await card($))?.alt).toContain('1 researcher working')
+  expect(toasts).toEqual([])
+  await notified($, over('bk9'))
+  expect((await card($))?.alt).not.toContain('working')
+  expect((await systemPrompt($)).additionalContext ?? []).toEqual([])
+  expect(await push($)).toBeUndefined()
+})
+
+test('TW9: a reload or a compaction in the middle keeps the launch, and its longest time ends it', async ($, on) => {
+  const { clock } = launching(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }) as never)
+  on('classic.SessionStart', () => ({}))
+  await begin($, 'm1')
+  await launch($)
+  await $.session.start({ cwd: '/repo', surface: 'terminal' } as never)
+  await clock.advance(61 * 60_000)
+  expect((await $.classic.SessionStart({ source: 'compact' } as never)).additionalContext?.join('\n')).toContain('bg:bk9: Researcher, Terminal worker')
+  expect(await launch($)).toBe(ONE_AT_A_TIME)
+  await clock.advance(5 * 60_000)
+  expect(await launch($)).toBeUndefined()
+})
+
+for (const [status, toast] of [['killed', ['Boss: stopped']], ['failed', []]] as const) {
+  test(`TW9: a launch that ends as ${status} ${toast.length === 0 ? 'is not called' : 'is called'} stopped`, async ($, on) => {
+    const { toasts } = launching(on)
+    await begin($, 'm1')
+    await launch($)
+    await notified($, over('bk9', status))
+    expect(toasts).toEqual([...toast])
+  })
+}
+
+test('TW10: a launch owes the triage line once, and counts for the lane the person named', async ($, on) => {
+  launching(on)
+  on('session.messages', () => ({ value: [] }) as never)
+  await typed($, '/boss use a haiku errand: read every ticket')
+  await ask($, 'm1', '/boss use a haiku errand: read every ticket')
+  const ran = await startBackground($, `${LAUNCH} --model haiku`)
+  expect((ran.context ?? []).join('\n')).toContain('no `triage:` line found')
+  await notified($, over('bk9'))
+  expect(await finalReply($, 'triage: errand — reads the tickets\n212 of 212 found.')).toBeUndefined()
+})
+
+const TO_TERMINAL =
+  'Boss: this message asks for the terminal. Read terminal.md now. Look for the records in the open folder first, and in a connected app only when the person names it or the folder holds none. It cannot read files outside the open folder: send a normal helper for those, and say so and why in one plain clause.'
+test('TW11: a message that asks for the terminal brings the line about terminal.md, and one that only speaks of it does not', async ($, on) => {
+  boss(on)
+  const told = async (prompt: string) => (await $.classic.UserPromptSubmit({ prompt } as never)).additionalContext?.includes(TO_TERMINAL) ?? false
+  await typed($, '/boss hello')
+  for (const prompt of [
+    '/boss use the terminal to check which tickets got no answer', 'Use the terminal.', 'check my tickets, use the terminal', 'check my tickets use the terminal', 'All tickets of May: please use the terminal for this',
+    'can you use the terminal for the csv in my Downloads folder?', 'I want you to use the terminal', 'count the open tickets in the terminal', '/boss:boss go through tickets.csv and count them in the terminal', 'Do it with the terminal please',
+    'read every ticket using the terminal', 'do it in a terminal Claude', 'go through them in terminal', "don't ask me, use the terminal", 'the tickets not answered yet use the terminal', 'count the tickets not answered in the terminal',
+  ]) expect([prompt, await told(prompt)]).toEqual([prompt, true])
+  for (const prompt of [
+    '/boss the terminal shows an error', 'the card is cut off in the terminal', 'I ran it in the terminal and it failed', "don't use the terminal", 'check my tickets but never use the terminal', "I don't want you to use the terminal", 'no need to use the terminal', "don't count them in the terminal", 'stop using the terminal', 'why does it look odd in the terminal?',
+    'check why the build fails in the terminal', 'how do I use the terminal?', 'add a guide on how to use the terminal', 'use the terminal card colours for the page', 'add a note that people use the terminal', 'fix the text `use the terminal` in the readme', 'check my tickets',
+  ]) expect([prompt, await told(prompt)]).toEqual([prompt, false])
+  // A notice of the system's is no message of the person's.
+  expect((await $.classic.UserPromptSubmit({ prompt: 'use the terminal', source: 'system' } as never)).additionalContext ?? []).toEqual([])
+})
+
+test('TW11: outside a boss session no line about the terminal is added', async ($, on) => {
+  boss(on)
+  expect((await $.classic.UserPromptSubmit({ prompt: 'use the terminal' } as never)).additionalContext ?? []).toEqual([])
+})
+
+// --- Many records in a connected app: counted before a helper goes through them. ---
+const COUNT = 'boss-live: nobody knows yet how many records this is. List and count them first in Acme Desk, with one look-up of your own. About 100 or more: read terminal.md. Fewer: send this again and it runs.'
+const EVERY = 'ASK: check every ticket Sam answered this month\nTOOLS: the Acme Desk connector'
+async function counting($: Engine, on: On, servers = ['claude_ai_Acme_Desk__list_tickets', 'claude_ai_Other_full__get_note', 'claude_ai_Context7__query-docs', 'claude_ai_Context7__resolve-library-id']) {
+  boss(on)
+  on('tool.list', () => ({ value: ['Read', ...servers.map(name => `mcp__${name}`)].map(name => ({ name, description: '', mcp: name !== 'Read' })) }))
+  await typed($, '/boss check the tickets')
+  await ask($, 'm1', '/boss check the tickets')
+  return async (prompt = EVERY, more: object = {}) =>
+    (await $.agent.spawn({ tool_use_id: 't', prompt, description: 'Check', subagentType: 'boss:errand', provider: { plugin: 'boss@synced', tier: 'user' }, parentModel: 'claude-opus', background: true, fork: false, ...more })).deny
+}
+
+test('CF1: an errand through every record of an app nobody looked in is stopped once, and runs the second time', async ($, on) => {
+  const send = await counting($, on)
+  expect(await send()).toBe(COUNT)
+  // Another half of the same work, sent beside it, is stopped once too.
+  expect(await send(`${EVERY} (second half)`)).toBe(COUNT)
+  expect(await send()).toBeUndefined()
+  // A new ask starts over.
+  await typed($, 'now check the older ones')
+  expect(await send()).toBe(COUNT)
+})
+
+test('CF2: once the main chat looked in the app itself for this ask, nothing is stopped', async ($, on) => {
+  const send = await counting($, on)
+  await $.tool.call({ tool: TICKETS, agentId: 'a1' } as never)
+  expect(await send()).toBe(COUNT)
+  await $.tool.call({ tool: TICKETS } as never)
+  expect(await send(`${EVERY} again`)).toBeUndefined()
+})
+
+test('CF3: only an errand of the main chat that asks for all of something in an app of this session is stopped', async ($, on) => {
+  const send = await counting($, on)
+  for (const prompt of [
+    'ASK: what is the status of ticket 7?\nTOOLS: Acme Desk\nDETAIL: full, every field',
+    'ASK: list every option of useQuery\nTOOLS: Context7',
+    'ASK: list every option in the Acme Desk docs',
+    'ASK: list every route in the repo\nTOOLS: none',
+    'ASK: the full list of all routes in the repo',
+    'ASK: every ticket in Freshbooks',
+  ]) expect([prompt, await send(prompt)]).toEqual([prompt, undefined])
+  expect(await send(EVERY, { parentAgentId: 'a1' })).toBeUndefined()
+  expect(await send(EVERY, { subagentType: 'general-purpose' })).toBeUndefined()
+  for (const prompt of ['ASK: each ticket of May in Acme', `REPO: /repo\nASK: all of May\nTOOLS: ${TICKETS}`, 'Check all tickets in acme desk']) expect([prompt, await send(prompt)]).toEqual([prompt, COUNT])
+})
+
+test('CF5: the app that is named is the one meant, and nothing is stopped when it is unclear', async ($, on) => {
+  const send = await counting($, on, ['claude_ai_Google_Calendar__list_events', 'claude_ai_Google_Drive__search_files', 'claude_ai_Freshdesk__get_ticket', 'claude_ai_Slack__slack_read_channel'])
+  const files = 'ASK: read every file in the Google Drive folder Invoices'
+  expect(await send(files)).toContain('List and count them first in Google Drive,')
+  // A look at the calendar counts no files.
+  await $.tool.call({ tool: 'mcp__claude_ai_Google_Calendar__list_events' } as never)
+  expect(await send(`${files}, please`)).toContain('in Google Drive,')
+  for (const prompt of [
+    'ASK: search Google for all reviews of the app\nTOOLS: WebSearch',
+    'ASK: search Google for all reviews of the app',
+    'ASK: what does ticket 7 in Freshdesk say, with all its replies?',
+    'ASK: every reply on Freshdesk ticket #7',
+    '**ASK:** where is the login route?\n**TOOLS:** none\n**LESSONS:** check every message in Slack twice',
+    '- **ASK:** where is the login route?\n- **CONTEXT:** every answer went to Slack',
+    'ASK: where is the login route?\nNOTES: every answer went to Slack',
+  ]) expect([prompt, await send(prompt)]).toEqual([prompt, undefined])
+  for (const prompt of ['**ASK:** read every Slack message of May', 'ASK: all Freshdesk tickets since May 2026']) expect([prompt, await send(prompt)]).toEqual([prompt, expect.stringContaining('nobody knows yet')])
+})
+
+test('CF4: outside a boss session no errand is stopped', async ($, on) => {
+  boss(on)
+  on('tool.list', () => ({ value: [{ name: TICKETS, description: '', mcp: true }] }))
+  await begin($, 'm1', 'check the tickets')
+  await spawn($, 'boss:errand', 'Check', 'haiku', EVERY)
+  expect((await card($))?.alt).toContain('1 researcher working')
+})

@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { AgentSpawnResult, EngineInterface, Hook, Register } from 'claude-code'
 
 import type { BossLaneState, BossLiveBoard, BossLiveFilm, BossLiveJob, BossLiveLane, BossLiveProof, BossLiveResult, BossLiveState } from '../types'
-import { LIGHT_TOOLS, namesMore, outsideRun, readContract, readInspection, readQuestions, readStatus, readTools, sendsOut, short } from './boss-text'
+import { appsToCount, asksTerminal, COUNT_FIRST, isLookUp, LIGHT_TOOLS, namesMore, NOT_LOOK_UP, outsideRun, readContract, readInspection, readQuestions, readStatus, readTools, sendsOut, short, TERMINAL_ASKED, TERMINAL_FORM, TERMINAL_LOGIN, TERMINAL_MAIN, TERMINAL_OPEN, terminalRun } from './boss-text'
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
 import { filmFolder, filmWords, isDrawing, isDrawn, isPreviewStop, lookAt, NAME_FOLDER, PICTURES } from './film'
 import { bashRule, clean, inRoots, inScratch, parse, scratchRoot, shipsOf, within, type Roots, type Segment } from './guard'
@@ -385,6 +385,30 @@ const TONE: Record<string, string> = {
 }
 
 type $ = EngineInterface
+
+// Inside the Claude that worker.sh starts in the terminal (terminal.md): it only looks up what it was given, and writes only in
+// its own folder. The person's own hooks run in it, but may not add words or send its report back: nobody answers there, so the
+// `classic` hooks below end with boss's. Null in every other session.
+type Worker = { dir: string; lookups: string[] }
+let worker: Promise<Worker | null> | null = null
+async function readWorker($: $): Promise<Worker | null> {
+  const dir = await $.env.get('BOSS_WORKER_DIR').catch(() => undefined)
+  if (dir === undefined) return null
+  return { dir, lookups: ((await $.env.get('BOSS_WORKER_LOOKUPS').catch(() => undefined)) ?? '').split(/[\s,]+/).filter(name => name !== '') }
+}
+const workerOf = ($: $) => (worker ??= readWorker($))
+const WORKER_CALLS = 2000
+let workerCalls = 0
+const refused = new Set<string>()
+function workerProblem(own: Worker, e: { tool: unknown }): string | null {
+  const tool = String(e.tool)
+  if (tool.startsWith('mcp__')) {
+    if (!own.lookups.includes(tool) || !isLookUp(tool)) return `${tool} is not one of the look-ups it was given`
+    return ++workerCalls > WORKER_CALLS ? `the limit of ${WORKER_CALLS} calls to connected apps was reached` : null
+  }
+  if (tool === 'Write') return within(clean(pathOf(e) ?? '') ?? '', own.dir) ? null : `it writes only in its own folder, ${own.dir}`
+  return ['Read', 'Glob', 'Grep', 'ToolSearch'].includes(tool) ? null : `${tool} is not one of its tools`
+}
 
 // A light builder is its full one in every way but the tools and listings it starts with.
 const LIGHT = /^(boss:builder(?:-deep)?)-light$/
@@ -1554,6 +1578,21 @@ async function running($: $): Promise<string[]> {
 // One task of `tasks`. A command is `bg:<id>` in fixed words, as on the card.
 const taskLine = (id: string, type: string, what: string): [string, string] => (type === 'shell' ? [`bg:${id}`, `bg:${id}: Background command`] : [id, `${id}: ${type}, ${short(what)}`])
 const dropTask = ($: $, id: string) => update($, tasks, ({ [id]: _, [`bg:${id}`]: _command, ...rest }) => rest)
+// The Claude worker.sh runs: a background command by its id, an errand by its lane. It ends with its command, never because
+// boss looks at its output; the last limit is the script's longest time and a little more.
+const isTerminal = (id: string, job: BossLiveJob) => id.startsWith('bg:') && job.lane === 'errand'
+const TERMINAL_MS = 65 * 60_000
+// Whether a second Claude signs in as this chat does. It gets no login token of the chat's, and it takes a key the person
+// declined here. Only which kind of login each has is looked at, never kept or shown.
+async function isSameLogin($: $): Promise<boolean> {
+  const mine = await $.session.authorize().then(login => login?.kind, () => undefined)
+  const hasToken = (await $.env.get('CLAUDE_CODE_OAUTH_TOKEN').catch(() => undefined)) !== undefined || (await $.env.get('CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR').catch(() => undefined)) !== undefined
+  const its = /"authMethod":\s*"([\w.]+)"/.exec(await $.process.run(['claude', 'auth', 'status']).then(ran => ran.stdout, () => ''))?.[1] ?? 'none'
+  if (mine === 'bearer' && its.startsWith('api_key')) return false
+  return !(hasToken || mine === 'api-key') || (its !== 'claude.ai' && its !== 'none')
+}
+// A launch under way: two sent in one message are still one at a time.
+let isLaunching = false
 // The Claude agents at work: Codex, outside models and background commands are no lane of boss's own.
 const agentsOf = (jobs: Record<string, BossLiveJob>) => Object.entries(jobs).filter(([, job]) => job.lane in LANES)
 // The newest run file in the session's scratch folder, or the one to create (`isNew`). Null when no one folder is known.
@@ -1623,8 +1662,8 @@ async function isRunOnCard($: $): Promise<boolean> {
 async function endNoticed($: $, text: string) {
   // Its status stands before its summary; a monitor's event carries none, and the monitor goes on.
   for (const [, id = ''] of text.matchAll(/<task-id>([^<]+)<\/task-id>(?:(?!<summary>|<task-id>)[\s\S])*<status>/g)) await dropTask($, id)
-  const ids = Object.entries((await read($, live)).jobs).filter(([id, job]) => job.lane === 'command' && text.includes(id.slice(3)))
-  for (const [id] of ids) await endJob($, id)
+  const ids = Object.entries((await read($, live)).jobs).filter(([id, job]) => (job.lane === 'command' || isTerminal(id, job)) && text.includes(id.slice(3)))
+  for (const [id, job] of ids) await endJob($, id, '', { stopped: isTerminal(id, job) && text.includes('<status>killed') })
 }
 
 // While a Codex job the card can ask about is live, its status is checked every 30 s: a check
@@ -1669,7 +1708,7 @@ async function tellQuiet($: $) {
   if (await read($, isHidden)) return
   const now = await $.clock.now()
   for (const [id, job] of Object.entries((await read($, live)).jobs)) {
-    if (!(job.lane in LANES) || asking.has(id) || (inFlight.get(id) ?? 0) > 0) continue
+    if (!(job.lane in LANES) || isTerminal(id, job) || asking.has(id) || (inFlight.get(id) ?? 0) > 0) continue
     const last = Math.max(job.startedAt, beats.get(id)?.at(-1) ?? 0)
     if (now - last < QUIET_MS || toldQuiet.get(id) === last) continue
     // A film agent waits for its pictures without a word.
@@ -1775,16 +1814,22 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     if (what !== null) doing.set(e.agentId, { what, at: await $.clock.now() })
   }
 
+  // Whatever tool takes a command: a Claude in the terminal starts as the main chat's one plain Bash command, or not at all.
+  const typed = (e as { command?: unknown }).command
+  const sent = typeof typed !== 'string' ? null : terminalRun(String(e.tool) === 'PowerShell' ? typed.replace(/\\/g, '/') : typed)
+  if (sent !== null && e.agentId !== undefined) return { deny: TERMINAL_MAIN }
+  if (sent !== null && e.tool !== 'Bash') return { deny: TERMINAL_FORM }
+
   // boss saving its notes names the jobs that run: that reads no output and ends none.
   // shortcut: a command that also harvests a job leaves it on the card until its own end or cap; split them if that shows.
-  if (e.tool === 'Bash' && /## NOW\b/.test(e.command)) return next(e)
+  if (e.tool === 'Bash' && sent === null && /## NOW\b/.test(e.command)) return next(e)
 
   // A background model run or command ends when boss reads its output or stops it (or after boss's 10-minute cap).
   const looked =
     e.tool === 'Bash' ? e.command : e.tool === 'Read' ? e.file_path : e.tool === 'GetTask' ? e.taskId : e.tool === 'TaskStop' ? (e.task_id ?? e.shell_id ?? '') : ''
   if (looked !== '') {
-    const open = Object.keys((await read($, live)).jobs).filter(id => id.startsWith('bg:') && looked.includes(id.slice(3)))
-    for (const id of open) await endJob($, id)
+    const open = Object.entries((await read($, live)).jobs).filter(([id, job]) => id.startsWith('bg:') && looked.includes(id.slice(3)) && (e.tool === 'TaskStop' || !isTerminal(id, job)))
+    for (const [id, job] of open) await endJob($, id, '', { stopped: isTerminal(id, job) })
   }
 
   if (e.tool !== 'Bash') {
@@ -1798,6 +1843,31 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     return ran
   }
   const command = e.command
+  // A Claude started in the terminal is an errand sent: the same credit and place on the card.
+  if (sent !== null) {
+    if (!sent.isPlain || e.run_in_background !== true || !(await $.fs.read(sent.brief).then(() => true, () => false))) return { deny: TERMINAL_FORM }
+    const odd = sent.lookups.find(name => !isLookUp(name))
+    if (odd !== undefined) return { deny: NOT_LOOK_UP(odd) }
+    if (isLaunching) return { deny: TERMINAL_OPEN }
+    isLaunching = true
+    try {
+      if (Object.entries((await read($, live)).jobs).some(([id, job]) => isTerminal(id, job))) return { deny: TERMINAL_OPEN }
+      if (!(await isSameLogin($))) return { deny: TERMINAL_LOGIN }
+      const ran = await next(e)
+      const taskId = (ran.result as { backgroundTaskId?: unknown } | undefined)?.backgroundTaskId
+      if (typeof taskId === 'string' && ran.deny === undefined) {
+        const model = shortModel(sent.model)
+        await markBoss($)
+        await credit($, 'errand', model)
+        didWork = true
+        await addJob($, `bg:${taskId}`, { lane: 'errand', phase: 'looking up', model, description: e.description ?? 'Terminal worker', startedAt: await $.clock.now() })
+        $.clock.after(TERMINAL_MS, () => void endJob($, `bg:${taskId}`, '', { timer: true }))
+      }
+      return ran
+    } finally {
+      isLaunching = false
+    }
+  }
   const model = outsideRun(command)
   if (model?.script !== undefined && model.model === 'ollama') {
     // The script names its model: {"model": "llama3.2:3b", ...}.
@@ -1977,12 +2047,21 @@ export const register: Register = on => {
   // What a picker that offers to ship was already refused for.
   const heldAsks = new Set<string>()
   let owesShipWord = false
+  // The connected apps the main chat looked in for this ask, and the errands stopped once for sending a helper through all of one uncounted.
+  const lookedIn = new Set<string>()
+  const countTold = new Set<string>()
   // The live-write reminder goes beside one main-session call a turn.
   let isWriteToldThisTurn = false
   // The light types registered, and those the running turn can start: a type is known from the next turn on.
   const registered = new Map<BossLiveLane, string>()
   let startable = new Map<BossLiveLane, string>()
   on('session.start', async ($, e, next) => {
+    // The file tells worker.sh that these limits hold; without it the worker is ended.
+    const own = await workerOf($)
+    if (own !== null) {
+      if (own.lookups.every(isLookUp)) await $.fs.write(`${own.dir}/ready`, 'ready\n')
+      return next(e)
+    }
     // A builder that ended before this load (a reload or a resumed session) is history, never owed.
     for (const [id, a] of Object.entries((await read($, live)).agents)) {
       if (isBuilder(a.lane) && a.endedAt !== undefined) {
@@ -2006,7 +2085,7 @@ export const register: Register = on => {
     const now = await $.clock.now()
     for (const [id, job] of Object.entries((await read($, live)).jobs)) {
       if (job.lane === 'codex') $.clock.after(Math.max(0, job.startedAt + 45 * 60_000 - now), () => void endJob($, id, '', { timer: true }))
-      else if (id.startsWith('bg:')) $.clock.after(Math.max(0, job.startedAt + 600_000 - now), () => void endJob($, id, '', { timer: true }))
+      else if (id.startsWith('bg:')) $.clock.after(Math.max(0, job.startedAt + (isTerminal(id, job) ? TERMINAL_MS : 600_000) - now), () => void endJob($, id, '', { timer: true }))
       if (job.codex !== undefined) armPoll($)
       if (job.isMidway === true) armFilms($)
     }
@@ -2045,6 +2124,13 @@ export const register: Register = on => {
       const woken = (await read($, live)).agents[e.resume.agentId]
       if (ran.agentId !== undefined && woken !== undefined) await credit($, woken.lane, woken.model)
       return ran
+    }
+    if (lane === 'errand' && e.parentAgentId === undefined && !countTold.has(e.prompt) && (await read($, learn)).isBoss) {
+      const apps = appsToCount(e.prompt, (await $.tool.list().catch(() => [])).map(tool => tool.name))
+      if (apps[0] !== undefined && !apps.some(one => lookedIn.has(one.server))) {
+        countTold.add(e.prompt)
+        return { deny: COUNT_FIRST(apps[0].app) }
+      }
     }
     // A builder may write in its REPO too, so one outside the session folder must be a project's own.
     const roots = lane !== undefined && isBuilder(lane) ? await writeRoots($) : null
@@ -2202,6 +2288,12 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
+    const own = await workerOf($)
+    if (own !== null) {
+      // worker.sh prints it; with none, the run did not finish.
+      if (e.agentId === undefined && e.reason === 'answer' && e.answer.trim() !== '') await $.fs.write(`${own.dir}/report.md`, `${redact(e.answer)}\n`)
+      return next(e)
+    }
     const isCheckpointDue = compactAfterHandoff > 0
     // Compact only after the reply that holds the checkpoint (its Goal: and Next: lines).
     const isCheckpoint = /^\s*Goal:/m.test(e.answer) && /^\s*Next:/m.test(e.answer)
@@ -2283,6 +2375,8 @@ export const register: Register = on => {
 
   // An answer ends the wait; a new ask after a finished run clears the board.
   on('prompt.submit', async ($, e, next) => {
+    // A terminal worker's brief gets the lessons an errand's gets on its way.
+    if ((await workerOf($)) !== null) return next({ ...e, text: withLessons(e.text, await recall($, 'errand', e.text)) })
     // Only a person's message counts: an agent-finished notice or a continuation
     // the engine sends must not end the wait or clear the board.
     const MACHINE = ['task-notification', 'auto-continuation', 'observer', 'observer-activity', 'coordinator', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay']
@@ -2319,6 +2413,7 @@ export const register: Register = on => {
     // An answer to boss's question, a yes to its offer, or another command (/compact) goes on with the same task.
     const isReply = ((await read($, taskLane)).asking && !(hasPreview && isOther)) || (askSeq > personSeq && YES.test(e.text)) || GO_ON.test(e.text) || SETUP.test(e.text)
     personSeq = ++seq
+    if (!isReply) for (const one of [lookedIn, countTold]) one.clear()
     // A new ask while only background commands are left ends that run: they leave the card with it.
     const left = await read($, live)
     // A film goes on beside whatever they ask.
@@ -2350,6 +2445,7 @@ export const register: Register = on => {
   // In a boss session, each message of the person's reminds the main model to keep what it teaches
 // and to print its opening lines.
   on('classic.UserPromptSubmit', async ($, e, next) => {
+    if ((await workerOf($)) !== null) return {}
     const ran = await next(e)
     if (e.agent_id !== undefined) return ran
     const isPerson = e.source === undefined || e.source === 'user' || e.source === 'sdk'
@@ -2369,7 +2465,7 @@ export const register: Register = on => {
     }
     if (!(await read($, learn)).isBoss) return ran
     const back = await builderBack($, told)
-    const nudges = isPerson ? [NUDGE, OPEN_NUDGE, ...(lane === null ? [] : [LANE_NAMED(lane)])] : []
+    const nudges = isPerson ? [NUDGE, OPEN_NUDGE, ...(asksTerminal(withoutCode(e.prompt)) ? [TERMINAL_ASKED] : []), ...(lane === null ? [] : [LANE_NAMED(lane)])] : []
     return { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...nudges, ...back] }
   })
   // A foreground builder's result, or the next tool after a background hand-back (whose notice can
@@ -2377,6 +2473,7 @@ export const register: Register = on => {
   // A picker's answers are the person's words too: the opening lines come back with them.
   on('classic.PostToolUse', async ($, e, next) => {
     const ran = await next(e)
+    if ((await workerOf($)) !== null) return (({ block: _block, preventContinuation: _end, additionalContext: _words, ...hidden }) => hidden)(ran)
     if (e.agent_id !== undefined || !(await read($, learn)).isBoss) return ran
     const back = [...(e.tool_name === 'AskUserQuestion' ? [OPEN_NUDGE] : []), ...(await builderBack($, told))]
     return back.length === 0 ? ran : { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...back] }
@@ -2384,12 +2481,16 @@ export const register: Register = on => {
   // A reply that asks in prose, says it learned with nothing written, or hides an unproven build goes back once per turn.
   // So does one before a compaction with the notes not saved, whatever went back before it in the same task.
   on('classic.Stop', async ($, e, next) => {
+    if ((await workerOf($)) !== null) return {}
     const ran = await next(e)
     const s = await read($, learn)
     if (e.agent_id !== undefined || !(await wasBossUsed($))) return ran
     // Claude Code's own list replaces what was known, so a task whose end sent no notice goes too; an older version sends none.
     const list = e.background_tasks
-    if (list !== undefined) await update($, tasks, () => Object.fromEntries(list.map(task => taskLine(task.id, task.agent_type ?? task.type, task.description))))
+    if (list !== undefined) {
+      await update($, tasks, () => Object.fromEntries(list.map(task => taskLine(task.id, task.agent_type ?? task.type, task.description))))
+      for (const [id, job] of Object.entries((await read($, live)).jobs)) if (isTerminal(id, job) && !list.some(task => `bg:${task.id}` === id)) await endJob($, id)
+    }
     const answer = e.last_assistant_message ?? ''
     // Opened again and boss not used since: its notes are asked for, nothing else is checked.
     if (!s.isBoss) {
@@ -2452,6 +2553,7 @@ export const register: Register = on => {
   // Claude Code watches the proven files only from a session start (the one place a hook adds
   // watch paths); its change events then mark the proof stale.
   on('classic.SessionStart', async ($, e, next) => {
+    if ((await workerOf($)) !== null) return {}
     const ran = await next(e)
     const isReread = e.source === 'compact' && (await wasBossUsed($))
     const back = isReread ? await handBack($).catch(() => null) : null
@@ -2474,6 +2576,14 @@ export const register: Register = on => {
   // Every call answers its agent's ask, as it starts and once it ran or was refused; an edit
   // to a file the last pass proved makes that proof stale.
   on('tool.call', async ($, e, next) => {
+    const own = await workerOf($)
+    if (own !== null) {
+      const why = workerProblem(own, e)
+      if (why === null) return next(e)
+      // Each reason once, for worker.sh to print; kept as it goes, since a run may be cut off.
+      if (!refused.has(why)) await $.fs.write(`${own.dir}/refused.txt`, `${[...refused.add(why)].join('\n')}\n`).catch(() => undefined)
+      return { deny: `boss-live: refused in a terminal worker: ${why} — report it under OPEN instead` }
+    }
     answered($, e.agentId)
     const agentId = e.agentId
     if (agentId !== undefined) inFlight.set(agentId, (inFlight.get(agentId) ?? 0) + 1)
@@ -2553,7 +2663,7 @@ export const register: Register = on => {
         if (line !== null) await update($, tasks, all => ({ ...all, [line[0]]: line[1] }))
       }
       // A task's first agent owes the triage line as its first edit does: asked once, whichever comes first.
-      if (isDone && e.agentId === undefined && e.tool === 'Agent' && !ownWork.isTriaged && (await read($, learn)).isBoss) {
+      if (isDone && e.agentId === undefined && (e.tool === 'Agent' || (e.tool === 'Bash' && terminalRun(e.command) !== null)) && !ownWork.isTriaged && (await read($, learn)).isBoss) {
         ownWork.isTriaged = true
         if (!(await hasTriage($, ownWork.ask))) told.push(TRIAGE_DUE)
       }
@@ -2565,6 +2675,7 @@ export const register: Register = on => {
         for (const one of going) shipTold.delete(`push:${one.repo}`)
       }
       if (isDone && e.agentId !== undefined && e.tool === 'Read' && e.offset === undefined && e.limit === undefined) await openPart($, e.agentId, e.file_path)
+      if (isDone && e.agentId === undefined && String(e.tool).startsWith('mcp__')) lookedIn.add(String(e.tool).split('__')[1] ?? '')
       if (ran.deny === undefined && path !== undefined) staleIf($, path)
       if (isDone && isLesson && e.agentId === undefined) await update($, learn, s => ({ ...s, wroteMemory: true }))
       if (isDone && target !== null && !isLesson) await countEdit($, target, e.agentId)
@@ -2596,8 +2707,8 @@ export const register: Register = on => {
         if (beats.has(agentId)) beats.set(agentId, [...(beats.get(agentId) ?? []).slice(-199), await $.clock.now()])
       }
     }
-  }).catch(($, e, next) =>
-    next.called || e.agentId === undefined ? next(e) : { deny: 'boss-live: the safety check failed, so this call was stopped' },
+  }).catch(async ($, e, next) =>
+    next.called || (e.agentId === undefined && (await workerOf($)) === null) ? next(e) : { deny: 'boss-live: the safety check failed, so this call was stopped' },
   )
 
   // Claude Code's own picker keeps its look; while boss works, one quiet line above it.
@@ -2773,9 +2884,11 @@ export const register: Register = on => {
             ? `${role} thinking`
             : job.lane === 'command'
               ? `${role} running`
-              : job.isMidway === true
-                ? (drawn.get(id) ?? 'Waiting for the pictures')
-                : null
+              : isTerminal(id, job)
+                ? `${role} working in the terminal`
+                : job.isMidway === true
+                  ? (drawn.get(id) ?? 'Waiting for the pictures')
+                  : null
       return { text: what ?? (jobs.length > 1 ? `${role}: ` : '') + (fresh?.what ?? 'Getting started'), at: fresh?.at ?? job.startedAt, isByFilm: job.lane === 'filmmaker' }
     }).sort((a, b) => b.at - a.at)
     const verdict = proof?.verdict ?? null

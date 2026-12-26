@@ -238,6 +238,7 @@ And the lanes off the ladder:
 | inspector | tries each finished piece the way you would, and presses each control on the changed screens once |
 | reader | reads the whole unshipped change once, before a push; always Opus |
 | film | makes a 3D film or picture: a quick preview first, then the full film, with its progress on the card |
+| terminal | a second Claude in your terminal that looks up about 100 or more records in your connected apps, or does a lookup when you say "use the terminal"; it asks you nothing, stops at a money and time limit, and can call only the exact lookups boss lists for that job, in apps whose tool names say plainly that they only look |
 | debate | validate an approach when 2+ real options exist (see below) |
 | codex | outside implementer or second opinion via the Codex CLI (optional) |
 | outside | any other model CLI you name: advisor, debate or challenge seat, never an implementer (optional) |
@@ -320,6 +321,8 @@ skills/boss/debate.md        debate procedure, read only when a debate runs
 skills/boss/inspect.md       inspection procedure, read only when an inspection runs
 skills/boss/design.md        design guide the builder follows when a page or screen has no look yet
 skills/boss/blender.md       how boss runs a 3D film or picture: the latest stable Blender, on your yes, a preview first, then the film
+skills/boss/terminal.md      when and how boss uses a second Claude in the terminal
+skills/boss/worker.sh        starts that Claude with its limits, and prints its report
 skills/boss/mode.md          full-chain procedure, read only when you ask for boss mode
 skills/boss/handoff.md       manual checkpoint to paste back, resume from a pasted one, plus when to suggest /clear
 skills/boss/grow.md          growth drafts procedure: profile, jobs, cold-read and claim checks; read only on /boss:grow
@@ -341,7 +344,7 @@ evals/beginner/              the four plain-task runs above
 <details>
 <summary>How far the guards go</summary>
 
-The boss-live hook refuses a builder's `git push`, `git commit`, `git reset --hard`, `rm -r` outside the scratchpad, and `gh` or `curl` writes. It holds the film agent to the same, and also refuses the install commands it knows, so a program is only installed by boss, on your yes. In the errand, advisory, inspector and reader lanes it also refuses file writes outside the scratchpad. It reads commands on a best-effort basis, so the agent rules forbid the same things, and after every dispatch the supervisor compares HEAD, refs and the content baseline and opens every changed file. A commit or push the hook missed is caught then, after the fact.
+The boss-live hook refuses a builder's `git push`, `git commit`, `git reset --hard`, `rm -r` outside the scratchpad, and `gh` or `curl` writes. It holds the film agent to the same, and also refuses the install commands it knows, so a program is only installed by boss, on your yes. A Claude that boss starts in the terminal has no shell and no web tools: it reads, writes only in its own folder in the session's scratch folder, and calls only the connected-app lookups boss listed by exact name. Boss judges those by their names. In the errand, advisory, inspector and reader lanes it also refuses file writes outside the scratchpad. It reads commands on a best-effort basis, so the agent rules forbid the same things, and after every dispatch the supervisor compares HEAD, refs and the content baseline and opens every changed file. A commit or push the hook missed is caught then, after the fact.
 
 When boss itself runs `git push`, the hook counts every line that has not shipped yet, including work from earlier chats, new files and edits not committed yet, but not lockfiles. A push of 100 lines or fewer is never stopped. A larger one that no reader has read in full is stopped once, with the number. The same command runs the second time, and "push anyway" from you skips the stop. If unread work went out and boss's reply does not say so, the reply goes back once. For `gh pr merge`, or when git cannot give a count within 10 seconds, the hook goes by whether a builder's work in this chat is still unread. It does not see deploy commands or merges made through other tools.
 
