@@ -3354,12 +3354,67 @@ test('C1: a hand-back notice that beats the builder ending still gets the remind
   boss(on)
   on('classic.PostToolUse', () => ({}))
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
-  // The notice arrives before the engine marks the builder ended: nothing owed yet.
-  expect((await systemPrompt($)).additionalContext ?? []).toEqual([])
+  // The notice arrives before the engine marks the builder ended: nothing owed yet. It names another agent.
+  expect((await systemPrompt($)).additionalContext).toEqual([STILL_RUNNING])
   await $.turn.complete(done('STATUS: DONE', b))
   const bash = () => $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {}, tool_use_id: 'y' } as never)
   expect((await bash()).additionalContext).toEqual([BUILDER_BACK])
   expect((await bash()).additionalContext ?? []).toEqual([])
+})
+
+const STILL_RUNNING =
+  "Boss: an agent is still building. Before you wait, look at what is left: a sizeable part whose questions are all answered, that touches none of its files and needs none of its results, starts now. If it needs only the look or shape of a result, agree that, build on a stand-in, and swap the real one in last. A small part keeps its usual route and gets no agent of its own: an extra agent must save more waiting than it costs."
+const after = async ($: Engine, tool_name: string, agent_id?: string) =>
+  (await $.classic.PostToolUse({ tool_name, tool_input: {}, tool_response: {}, tool_use_id: 'z', ...(agent_id === undefined ? {} : { agent_id }) } as never)).additionalContext ?? []
+const submitted = async ($: Engine, prompt: string, source?: string, agent_id?: string) =>
+  (await $.classic.UserPromptSubmit({ prompt, ...(source === undefined ? {} : { source }), ...(agent_id === undefined ? {} : { agent_id }) } as never)).additionalContext ?? []
+
+test('C1: a film agent is running and the person answers a picker: the main chat is told to start what does not depend on it', async ($, on) => {
+  boss(on)
+  on('classic.PostToolUse', () => ({}))
+  await spawn($, 'boss:filmmaker', 'Film the tour', 'sonnet', BRIEF)
+  expect(await after($, 'AskUserQuestion')).toContain(STILL_RUNNING)
+  expect((await after($, 'AskUserQuestion')).at(-1)).toBe(STILL_RUNNING)
+  expect(await after($, 'Bash')).not.toContain(STILL_RUNNING)
+})
+
+test('C1: starting an agent brings no still-running reminder of its own', async ($, on) => {
+  boss(on)
+  on('classic.PostToolUse', () => ({}))
+  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  expect(await after($, 'Agent')).toEqual([])
+})
+
+test("C1: a person's message and a hand-back notice give the reminder while a builder runs, not after it ended", async ($, on) => {
+  boss(on)
+  on('classic.PostToolUse', () => ({}))
+  const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  expect((await submitted($, 'also add a footer')).at(-1)).toBe(STILL_RUNNING)
+  expect(await submitted($, 'Agent "x" finished', 'system')).toEqual([STILL_RUNNING])
+  // Its own notice can beat it being marked ended.
+  expect(await submitted($, `<task-id>${b}</task-id> finished`, 'system')).toEqual([])
+  await $.turn.complete(done('STATUS: DONE', b))
+  expect(await submitted($, 'also add a header')).not.toContain(STILL_RUNNING)
+  expect(await submitted($, 'Agent "x" finished', 'system')).not.toContain(STILL_RUNNING)
+  expect(await after($, 'AskUserQuestion')).not.toContain(STILL_RUNNING)
+})
+
+test('C1: no still-running reminder for an errand or inspector alone, a subagent, a parked preview or outside boss', async ($, on) => {
+  boss(on)
+  on('classic.PostToolUse', () => ({}))
+  const quiet = async () => {
+    for (const got of [await after($, 'Agent'), await after($, 'AskUserQuestion'), await submitted($, 'go on'), await submitted($, 'Agent "x" finished', 'system')]) expect(got).not.toContain(STILL_RUNNING)
+  }
+  await quiet()
+  await spawn($, 'boss:errand', 'Look it up', 'haiku')
+  await spawn($, 'boss:inspector', 'Check login', 'sonnet', 'ASK: x')
+  await quiet()
+  const film = await spawn($, 'boss:filmmaker', 'Film the tour', 'sonnet', BRIEF)
+  expect(await after($, 'AskUserQuestion', film)).toEqual([])
+  expect(await after($, 'Agent', film)).toEqual([])
+  expect(await submitted($, 'go on', undefined, film)).toEqual([])
+  await $.turn.complete(done('PREVIEW: look at the frames', film))
+  await quiet()
 })
 
 const INSPECTOR_BRIEF =

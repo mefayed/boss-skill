@@ -6,7 +6,7 @@ import { appsToCount, asksTerminal, COUNT_FIRST, isLookUp, LIGHT_TOOLS, namesMor
 import { CARD_HEIGHT, cardSvg, type CardKind, type CardModel } from './card'
 import { filmFolder, filmWords, isDrawing, isDrawn, isPreviewStop, lookAt, NAME_FOLDER, PICTURES } from './film'
 import { bashRule, clean, inRoots, inScratch, parse, scratchRoot, shipsOf, within, type Roots, type Segment } from './guard'
-import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, HAND_BACK, HANDOFF_FAILED, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, isNoted, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, offersShip, OPEN_NUDGE, OWN_BACK, OWN_BIG, PUSH_UNREAD, REWRITE, overBudget, places, readNow, recall, repoLines, replyProblem, resultText, SAVE_FAILED, SAVE_NOTES, SHIP_ASK, SHIP_UNREAD, SHIPPED_UNREAD, SIDE_BY_SIDE, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, TRIAGE_DUE, withLessons, withoutCode } from './learn'
+import { AFTER_COMPACT, ASK_NUMBERED, ASK_PICKER, BUILDER_BACK, DETAIL, HAND_BACK, HANDOFF_FAILED, hasRepo, INSPECTOR_BRIEF, isInspectorBrief, isLessonFile, isLiveWrite, isNoted, LANE_BACK, LANE_NAMED, LANE_READS, LIVE_WRITE, NEED_REPO, NO_AGENT, NO_PASS, NUDGE, offersShip, OPEN_NUDGE, OWN_BACK, OWN_BIG, PUSH_UNREAD, REWRITE, overBudget, places, readNow, recall, repoLines, replyProblem, resultText, SAVE_FAILED, SAVE_NOTES, SHIP_ASK, SHIP_UNREAD, SHIPPED_UNREAD, SIDE_BY_SIDE, STILL_RUNNING, TIDY_FAILED, TIDY_KEEP, TIDY_TOAST, TRIAGE_DUE, withLessons, withoutCode } from './learn'
 import { redact } from './redact'
 
 // Change the tag when the state's fields change: it declines what an earlier
@@ -520,6 +520,11 @@ async function builderBack($: $, told: Set<string>): Promise<string[]> {
   const owed = (await owedBuilders($)).filter(id => !told.has(id))
   owed.forEach(id => told.add(id))
   return owed.length === 0 ? [] : [BUILDER_BACK]
+}
+
+// Builders and film agents at work now: an ended one, a parked preview included, has left the jobs.
+async function atWork($: $): Promise<string[]> {
+  return Object.entries((await read($, live)).jobs).filter(([, job]) => isBuilder(job.lane)).map(([id]) => id)
 }
 
 // What no inspector has passed and no reply has said so: each builder's change, a NOT CHECKED or FAIL verdict, and
@@ -2465,8 +2470,10 @@ export const register: Register = on => {
     }
     if (!(await read($, learn)).isBoss) return ran
     const back = await builderBack($, told)
+    // A hand-back notice can beat its agent being marked ended: the one it names is not at work.
+    const isRunning = (await atWork($)).some(id => isPerson || !e.prompt.includes(id))
     const nudges = isPerson ? [NUDGE, OPEN_NUDGE, ...(asksTerminal(withoutCode(e.prompt)) ? [TERMINAL_ASKED] : []), ...(lane === null ? [] : [LANE_NAMED(lane)])] : []
-    return { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...nudges, ...back] }
+    return { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...nudges, ...back, ...(isRunning ? [STILL_RUNNING] : [])] }
   })
   // A foreground builder's result, or the next tool after a background hand-back (whose notice can
   // arrive before the builder is marked ended), reaches the main model with this beside it.
@@ -2476,6 +2483,8 @@ export const register: Register = on => {
     if ((await workerOf($)) !== null) return (({ block: _block, preventContinuation: _end, additionalContext: _words, ...hidden }) => hidden)(ran)
     if (e.agent_id !== undefined || !(await read($, learn)).isBoss) return ran
     const back = [...(e.tool_name === 'AskUserQuestion' ? [OPEN_NUDGE] : []), ...(await builderBack($, told))]
+    // Not beside an agent's own start: there it sent a second builder before the person had answered (2026-12-28).
+    if (e.tool_name === 'AskUserQuestion' && (await atWork($)).length > 0) back.push(STILL_RUNNING)
     return back.length === 0 ? ran : { ...ran, additionalContext: [...(ran.additionalContext ?? []), ...back] }
   })
   // A reply that asks in prose, says it learned with nothing written, or hides an unproven build goes back once per turn.
