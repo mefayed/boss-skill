@@ -2,6 +2,7 @@
 name: builder
 description: Implements one bounded coding task from a self-contained brief. Dispatched by the boss skill with an explicit model choice. Not for open-ended exploration or review.
 disallowedTools: Agent
+effort: medium
 ---
 Copyright (c) 2026 Mohamed Fayed (github.com/mefayed). Source: https://github.com/mefayed/boss-skill. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
 

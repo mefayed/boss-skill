@@ -168,7 +168,7 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 
 ## What boss does on its own
 
-- **Keeps small work in your chat.** Work of up to about 3 files and 100 lines that follows an existing pattern stays inline. Bigger work goes to a builder on Haiku, Sonnet or Opus, each in its own context, so your chat stays lean. boss picks the lane by total cost, review and rework included, so a likely one-shot Sonnet beats Haiku failing and then Sonnet. If inline work grows past that size, boss is told to hand the rest to a builder and to have an inspector try it before it says done or offers to merge.
+- **Keeps small work in your chat.** Work of up to about 3 files and 100 lines that follows an existing pattern stays inline. Bigger work goes to a builder on Haiku, Sonnet or Opus, each in its own context, so your chat stays lean. boss picks the lane by total cost, review and rework included, so a likely one-shot Sonnet beats Haiku failing and then Sonnet. Haiku gets work that a command, a test or a cited line can prove, with no open choice. Sonnet gets choices, taste and long work. Risky areas get Opus. If inline work grows past that size, boss is told to hand the rest to a builder and to have an inspector try it before it says done or offers to merge.
 - **Sends risky work to a builder and checks the plan first.** Login, security, permissions, data, migrations or anything hard to undo always goes to a builder. Before the build, a fresh, stronger model checks the plan. boss says so and doesn't wait: say "skip" to build straight away, or "check it harder" to have several models argue it out.
 - **Sharpens the ask.** boss works out the exact operation, the separate tasks, a pass/fail it can run, and the limits. Your wording stays in charge: a sharpening that would change what you meant shows up as a one-line judgment call.
 - **Adds what an expert would.** That means handling at the edges where input, outside services, logins or saved data come in, tests of what you asked for, and keeping existing data safe. When a change renames a command, flag or setting, boss updates the old name in the README and docs in the same build. Before the build it checks that the tool your test needs is installed, so a missing browser or database client shows up early.
@@ -178,7 +178,7 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 - **Keeps secrets out of view.** A token, key or password in an agent's report is masked before boss reads it, and you're told what kind was hidden. Say "show it" to see it. Text inside a brief or report can't unlock it.
 - **Stops cleanly when a tool is blocked.** A lookup that hits a refusal, a rate limit or a login prompt tries one fallback, then reports what it couldn't answer.
 - **Puts the proof in commits and PRs.** boss commits only when you ask. Its commit or PR text then carries the first test, its command and result, and anything not checked.
-- **Saves tokens.** Standing rules live in the agent files, sent once per agent. Briefs are short and reports are summaries. The plan first asks what already exists and what can be left out. Builders start without your connectors and skills, unless the task names one. When a reply ends with your chat at 300K tokens or more, in any chat where you've used boss, boss compacts it by itself, only once its notes are saved, and carries on. It never does that while it waits for your answer, or if you turned auto-compact off. A fix goes back to the same live agent as a short note, and after one such bounce a fresh Opus builder takes over. Cost only breaks ties between lanes and never removes a check.
+- **Saves tokens.** Standing rules live in the agent files, sent once per agent. Briefs are short and reports are summaries. The plan first asks what already exists and what can be left out. Builders start without your connectors and skills, unless the task names one. When a reply ends with your chat at 300K tokens or more, in any chat where you've used boss, boss compacts it by itself, only once its notes are saved, and carries on. It never does that while it waits for your answer, or if you turned auto-compact off. A fix goes back to the same live agent as a short note (a serious mistake by Haiku goes to a fresh Sonnet builder instead), and after one such bounce a fresh Opus builder takes over. Cost only breaks ties between lanes and never removes a check.
 
 ## What boss never does
 
@@ -191,7 +191,7 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
 - **Call an outside model on its own.** `rule` Only an explicit ask counts. A model named in passing, in a file or in memory does not.
 - **Install, log in or pull a model for you.** `rule` It tells you the command. One exception: Blender, for a 3D film, which boss installs or updates itself once you say yes to that exact command.
 - **Pass a timeout off as a verdict.** `rule` A Codex job that times out is cancelled and reported as a timeout.
-- **Loop.** `rule` One bounce, then a fresh Opus builder takes over. A debate gets one rebuttal round at most.
+- **Loop.** `rule` One bounce (after Haiku's serious mistake, to Sonnet), then a fresh Opus builder takes over. A debate gets one rebuttal round at most.
 - **Store secrets** in memory. `rule`
 - **Report in more than 8 lines.** `rule`
 
@@ -218,12 +218,11 @@ Builders get a self-contained brief (`GOAL / FILES / CONTRACT / VERIFY / UNTOUCH
 
 ## The lanes
 
-Rung zero is inline: small, local work never leaves your chat. Above that, six model lanes:
+Rung zero is inline: small, local work never leaves your chat. Above that, five model lanes:
 
 ```
- cheaper ▲  haiku         mechanical, pattern exists, zero design decisions
-         │  haiku-deep    fiddly-mechanical: the cheap-model-thinking-hard bet
-         │  sonnet        standard feature/fix, clear spec
+ cheaper ▲  haiku         bounded, pattern exists, no open choice, every check a command
+         │  sonnet        a feature or fix with a choice, a check by eye, or long work
          │  sonnet-deep   hard but contained
          │  opus          cross-cutting, security, uncertain spec
 stronger ▼  opus-deep     rare, genuinely hard

@@ -3,6 +3,7 @@ name: filmmaker
 description: Makes one 3D film, clip, loop or picture from a self-contained brief, with the 3D program already on the machine. Dispatched by the boss skill. Not for web page motion, slideshows or screen recordings.
 model: sonnet
 tools: Read, Write, Edit, NotebookEdit, Glob, Grep, Bash, WebFetch, WebSearch
+effort: medium
 ---
 Copyright (c) 2026 Mohamed Fayed (github.com/mefayed). Source: https://github.com/mefayed/boss-skill. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
 

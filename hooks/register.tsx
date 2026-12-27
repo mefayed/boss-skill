@@ -74,6 +74,8 @@ const OFFER = /\b(?:want me to|like me to|shall I|should I|do you want|anything 
 // A reply line that promises an agent; four spaces or a tab in is an indented code block.
 const TRIAGE = /^ {0,3}(?:[*_]+[ \t]*)?triage:[ \t]*(?:errand|dispatch)\b/im
 const TRIAGED = /^ {0,3}[*_`]*triage:/im
+// A subagent's hand-back reaches the prompt hook as a message, but its words are the agent's, never the person's.
+const RELAYED = /^\s*(?:<system-reminder[^>\n]*>\s*)?(?:Another Claude session sent a message[^\n]*\n\s*)?<agent-message from=/
 // The whole change, said in plain words to be untried: "Not tried.", "I haven't tried it yet", "This is untested." Words
 // about a part of it ("I haven't tried Safari", "Safari: not tried") are none.
 const UNTRIED = new RegExp(
@@ -2453,9 +2455,10 @@ export const register: Register = on => {
     if ((await workerOf($)) !== null) return {}
     const ran = await next(e)
     if (e.agent_id !== undefined) return ran
-    const isPerson = e.source === undefined || e.source === 'user' || e.source === 'sdk'
+    const isNotice = e.source === 'system' || RELAYED.test(e.prompt)
+    const isPerson = !isNotice && (e.source === undefined || e.source === 'user' || e.source === 'sdk')
     // A background builder's notice arrives as a system message: it gets the builder reminder only.
-    if (!isPerson && e.source !== 'system') return ran
+    if (!isPerson && !isNotice) return ran
     if (isPerson && /^\s*\/boss(?![\w-])/.test(e.prompt)) await markBoss($)
     // Only the person's message starts a task over: a notice neither clears nor names a lane. An answer to boss's
     // own question keeps the lane still owed, unless it says inline.

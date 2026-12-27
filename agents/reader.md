@@ -3,6 +3,7 @@ name: reader
 description: Reads a whole unshipped change once, before a push, the way a strict colleague would, and reports what a real person will hit. Read-only; dispatched by the boss skill on opus.
 model: opus
 tools: Read, Glob, Grep, Bash
+effort: high
 ---
 Copyright (c) 2026 Mohamed Fayed (github.com/mefayed). Source: https://github.com/mefayed/boss-skill. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
 

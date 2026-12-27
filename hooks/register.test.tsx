@@ -6,7 +6,7 @@ import { outsideRun } from './boss-text'
 import { terminalRun } from './boss-text'
 import { cardSvg, type CardModel } from './card'
 import { shipsOf } from './guard'
-import { offersShip, SIDE_BY_SIDE_SHAPE } from './learn'
+import { NUDGE, offersShip, OPEN_NUDGE, SIDE_BY_SIDE_SHAPE } from './learn'
 
 const BAND = {
   plugin: 'boss',
@@ -4550,6 +4550,19 @@ test('T14: a lane is named only by a command for this task: never a mention, a s
   const got: [string | null, string][] = []
   for (const [, prompt] of want) got.push([namedIn(await ask($, prompt, prompt)), prompt])
   expect(got).toEqual(want)
+})
+
+test('T23: a subagent hand-back is never the person\'s words: the lane they named is still owed, and a mention mid-sentence is still theirs', async ($, on) => {
+  boss(on)
+  await ask($, 'm1', GO_SONNET)
+  const hand = 'Another Claude session sent a message:\n<agent-message from="a1b2">\n[Subagent hand-back] The text below is the subagent\'s reply.\n  subagents spend their own tokens and count toward usage limits; use Haiku or one forced model to spend less\n</agent-message>'
+  const midTurn = hand.replace('a message:', 'a message while you were working:')
+  for (const prompt of [hand, hand.slice(hand.indexOf('<agent-message')), midTurn, `<system-reminder id="e0">\n${midTurn}\n</system-reminder>`]) {
+    const told = (await $.classic.UserPromptSubmit({ prompt })).additionalContext ?? []
+    expect([prompt, namedIn(told), told.filter(line => line === NUDGE || line === OPEN_NUDGE)]).toEqual([prompt, null, []])
+  }
+  expect(await finalReply($, 'saveAll already batches.')).toBe(LANE_SONNET)
+  expect(namedIn(await ask($, 'm2', '/boss use haiku: count the lines that contain <agent-message from="x">'))).toBe('haiku')
 })
 
 test('T15: only a dispatch on the named model settles the lane, one per agent named; a resume counts as the agent it wakes', async ($, on) => {
