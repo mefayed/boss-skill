@@ -136,7 +136,7 @@ function make(name, out) {
   const song = readSong(text, BAR), {seconds, names} = song, seeds = RECIPE.tries.filter((x) => !song.skip.includes(x)).slice(0, TRIES);
   if (!seeds.length) throw new BadJob('"skip" leaves out every try there is; use other words, or the spoken voice.');
   if (noSinging) { say(noSinging); return 3; }
-  const missing = parts(true, true).filter((x) => !x[3] && !['fonts', 'voice', 'speaker', 'instruments'].includes(x[0])).map((x) => x[1]);
+  const missing = parts(true, true).filter((x) => !x[3] && x[0] !== 'fonts').map((x) => x[1]);
   if (!hasFfmpeg()) missing.push('ffmpeg');
   if (missing.length) { say(`Missing: ${missing.join(', ')}. This fetches the free parts: node "${path.join(import.meta.dirname, 'setup.mjs')}" get --song`); return 3; }
   const found = [];

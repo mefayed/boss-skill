@@ -204,7 +204,8 @@ async function render(dir, out, sound, gpu) {
   const less = [fps < 60 && 'only 30 pictures a second', smear < 32 && (smear ? 'a simpler smear on fast movement' : 'no smear on fast movement'), scale < 1 && `drawn at ${scale * 100}% size and enlarged`].filter(Boolean).join(', ');
   console.log(`Rendering ${frames} pictures, ${fps} a second, ${about}${less ? `. To keep it that short: ${less}` : ''}.`);
   const silent = path.join(dir, 'picture.mp4');
-  pages(['render', dir, '-q', 'delivery', '-f', String(fps), '-o', silent, '--variables', JSON.stringify({scale, fps, smear}), '--quiet', ...(gpu ? [] : ['--no-browser-gpu'])]);
+  // Named, never left to HyperFrames: its own choice also times drawing without the graphics chip, and a heavy scene hangs there. probe() has drawn on this chip already.
+  pages(['render', dir, '-q', 'delivery', '-f', String(fps), '-o', silent, '--variables', JSON.stringify({scale, fps, smear}), '--quiet', gpu ? '--browser-gpu' : '--no-browser-gpu']);
   fs.mkdirSync(path.dirname(path.resolve(out)), {recursive: true});
   ffmpeg(['-i', silent, ...(sound ? ['-i', sound, '-map', '0:v', '-map', '1:a', '-af', 'apad', '-c:a', 'aac', '-b:a', '256k'] : ['-an']), '-c:v', 'copy', '-t', String(seconds), '-movflags', '+faststart', out]);
   fs.rmSync(silent);

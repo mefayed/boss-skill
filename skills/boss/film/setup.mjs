@@ -2,7 +2,7 @@
 //
 // Fetches the free parts of a film (the voice, the program that speaks it, a speech checker, instruments, two programs, five fonts) and
 // tells what is here.
-// use: setup.mjs check|get [--silent: for a film without a voice or with a person's recording | --song: also the song maker, for a film that is sung |
+// use: setup.mjs check|get [--silent: for a film without a voice or with a person's recording | --song: only what a sung film needs, so no speaking voice |
 // --photos: also the photo maker, for a real film without clips or photos], or setup.mjs font cairo [--lang ar], which prints the font file to copy beside a page.
 // Only `get` goes online. Ends with 0: all here; 1: something is missing or failed; 2: wrong use.
 import {spawn, spawnSync} from 'node:child_process';
@@ -133,10 +133,10 @@ function wrongPackages({holds}) {
   return holds.filter((x) => got[`node_modules/${x}`].integrity !== `sha512-${PACKAGES[x]}`);
 }
 
-// What a job needs, as [id, what it is, MB, is it here]. Without spoken words: no voice and no checker. Sung: the song maker too.
-// With made photos: the photo maker too.
+// What a job needs, as [id, what it is, MB, is it here]. Without spoken words: no voice and no checker.
+// Sung: the song maker and the checker; the song brings its own voice and band. With made photos: the photo maker too.
 export function parts(spoken = true, sung = false, photos = false) {
-  const files = [...(spoken ? ['voice', 'speaker', 'checker'] : []), 'instruments', ...(sung ? ['singer', 'songWords', 'songSings', 'songSound'] : []), ...(photos ? PHOTO_PARTS : [])].map((id) => [id, FILES[id].what, FILES[id].mb, FILES[id].holds.every((x) => fs.existsSync(file(id, x)))]);
+  const files = [...(sung ? ['checker', 'singer', 'songWords', 'songSings', 'songSound'] : [...(spoken ? ['voice', 'speaker', 'checker'] : []), 'instruments']), ...(photos ? PHOTO_PARTS : [])].map((id) => [id, FILES[id].what, FILES[id].mb, FILES[id].holds.every((x) => fs.existsSync(file(id, x)))]);
   return [...Object.entries(NPM).map(([id, p]) => [id, p.what, p.mb, wrongPackages(p)?.length === 0]), ...files];
 }
 // The languages the checker knows; asked for another one, it ends the whole program.

@@ -18,7 +18,7 @@ A line takes about 4 s, so `seconds` is 4 for each line and 1 more. Also possibl
 
 - Ends with 0: the checker heard every word. A person still listens once before it is published.
 - `LISTEN FIRST`: words were not heard. The checker is small and often misses sung words, so nobody knows yet. Change the lines it names to simpler words and run once more. Still not all heard → draw nothing. Hand back the full path of `mix.wav` and its words, for the person to play once. All words there and they like it → draw. Else → the spoken voice.
-- Nothing written, or a tune they know → other words, or `skip` as it tells you. Two runs without a good one → the spoken voice with music: the same joke as `job.json` for `sound.mjs`.
+- Nothing written, or a tune they know → other words, or `skip` as it tells you. Two runs without a good one → the spoken voice with music (it may need `setup.mjs get`: ask first): the same joke as `job.json` for `sound.mjs`.
 
 Never say that it sounds good or that the tune is new: you can't hear it.
 

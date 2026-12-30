@@ -169,7 +169,7 @@ second opinion from codex     adds Codex as an extra advisor (only when you name
   | Part | Size | Licence | From | Kept in |
   | --- | --- | --- | --- | --- |
   | voice, the program that speaks it, speech checker, instruments, fonts, small programs | 1.9 GB, or 58 MB without a voice (words on screen and music) | Apache 2.0 (voice, small programs), MIT (the program that speaks, checker, instruments, one small program), SIL Open Font (fonts) | huggingface.co, github.com, ftp.osuosl.org, npm | `~/.cache/boss-film` (Windows: `%LOCALAPPDATA%\boss-film`) |
-  | song maker (ACE-Step 1.5 Turbo), only for a film that is sung | 3.7 GB more, or 3.8 GB on Windows | MIT; the part that reads the words is Apache 2.0 | huggingface.co, github.com | the same folder |
+  | song maker (ACE-Step 1.5 Turbo), only for a film that is sung | 3.7 GB, or 3.8 GB on Windows, and 0.1 GB of the small parts above; not the speaking voice | MIT; the part that reads the words is Apache 2.0 | huggingface.co, github.com | the same folder |
   | photo maker (Z-Image-Turbo), only for a film of real people when you have no clips or photos | 6.7 GB more | Apache 2.0, its program MIT | huggingface.co, github.com | the same folder |
   | HyperFrames, which turns the pictures into a video | about 130 MB | Apache 2.0 | npm | npm's global folder |
   | its drawing browser | about 200 MB | Google's own terms | Google's download site for Chrome | `~/.cache/hyperframes` |
@@ -418,7 +418,7 @@ The plugin itself has **zero dependencies**: markdown, one hooks module that Cla
 | Blender | films as real as a photo, and 3D pictures | boss checks for the latest stable version each time and asks before it installs or updates it |
 | HyperFrames, with Node 22.21 or newer and ffmpeg | videos and animations: explainers, promos, moving logos, films from your own clips and photos | boss looks up the newest HyperFrames each time and asks before it installs or updates anything |
 | the video kit's parts: voice, the program that speaks it, speech checker, instruments, fonts, small programs | voice, music, sounds and lettering in a video | boss asks once, then downloads 1.9 GB, or 58 MB without a voice, into one folder you can delete (licences and sources are under **Making a video** above) |
-| the song maker, ACE-Step 1.5 Turbo (MIT, its word reader Apache 2.0) | a film that is sung, in English | boss asks once, only when a film needs singing, then downloads 3.7 GB into the same folder, and the voice parts too if they are not there yet (5.6 GB together) |
+| the song maker, ACE-Step 1.5 Turbo (MIT, its word reader Apache 2.0) | a film that is sung, in English | boss asks once, only when a film needs singing, then downloads 3.7 GB into the same folder, with the speech checker, fonts and small programs if they are not there yet (3.8 GB together, 3.9 GB on Windows); the speaking voice is not needed |
 | the photo maker, Z-Image-Turbo (Apache 2.0 licence) | still photos of people who don't exist, for a film of real people when you have no clips or photos | boss asks once, only then, and downloads 6.7 GB into the same folder, and the voice parts too if they are not there yet (8.6 GB together) |
 | GitHub CLI (`gh`) | PR/issue steps in briefs that need it | [cli.github.com](https://cli.github.com) |
 
