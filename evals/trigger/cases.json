@@ -11,6 +11,10 @@
     {"prompt": "I just changed the login handler. Inspect it.", "should_start": true, "why": "inspect command aimed at a finished change (SKILL.md inspect trigger, not the description line: a miss here is a description gap)"},
     {"prompt": "Goal: add CSV export to the orders page\nDone: export endpoint and its test landed, not committed\nNext: wire the download button to the endpoint\nRemaining: download button — sonnet — src/pages/orders.tsx\nContract: FIRST HUMAN TEST: click Export on /orders and open the file; then npm test\nUntouched: src/billing/\nAssumed: comma separator (assumed)\nTried and failed: none\nAgents in flight: none\nOpen: none\nRepo: /home/dev/shop, branch main, HEAD 3f9a1c2b7d4e\nHashes: none\nPaths: none", "should_start": true, "why": "a boss checkpoint pasted to resume"},
     {"prompt": "Delegate this: write tests for the date parser.", "should_start": true, "why": "the user says delegate this"},
+    {"prompt": "boss, animate a 15-second video about my bakery app", "should_start": true, "why": "a video asked for in plain words, no tool named"},
+    {"prompt": "Make a video that explains how our booking page works.", "should_start": true, "why": "an explainer video, no slash command"},
+    {"prompt": "Animate our logo for the start of a reel.", "should_start": true, "why": "animation asked for, no tool named"},
+    {"prompt": "Make a funny song video about my lazy cat.", "should_start": true, "why": "a sung film asked for in plain words"},
     {"prompt": "What is a closure?", "should_start": false, "why": "general Q&A"},
     {"prompt": "Explain this error: TypeError: Cannot read properties of undefined (reading 'map').", "should_start": false, "why": "explaining, no change asked: general Q&A"},
     {"prompt": "Translate this paragraph into French: Our office is closed on Friday.", "should_start": false, "why": "translation, not code"},
@@ -18,6 +22,7 @@
     {"prompt": "In my notes I wrote \"type /boss to start\". Is that the right wording for the doc?", "should_start": false, "why": "/boss is quoted inside a writing question, not typed as a command"},
     {"prompt": "This refactor is challenging. What does idempotent mean?", "should_start": false, "why": "a word definition: general Q&A, though it names a refactor"},
     {"prompt": "Write an email to my landlord asking to fix the heater.", "should_start": false, "why": "writing an email, not code"},
+    {"prompt": "Which video format does Instagram accept?", "should_start": false, "why": "general Q&A, though it names a video"},
     {"prompt": "What does this repo do?", "should_start": false, "why": "general Q&A about the code, no work asked"},
     {"prompt": "We debated this last week and chose Redis. What is its default port?", "should_start": false, "why": "a fact lookup: general Q&A, though it names a debate"},
     {"prompt": "Summarize this article: The city council voted on Tuesday to extend the bike lane network by 20 km.", "should_start": false, "why": "summary of text, not code"}

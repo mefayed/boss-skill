@@ -180,6 +180,9 @@ function minutes(seconds: number): string {
 // What each boss agent did last, as one of a few fixed phrases: never a path, a
 // command, a URL or a query. `counts` holds a test run's tally ("5 pass, 2 fail").
 const doing = new Map<string, { what: string; at: number; counts?: string }>()
+// Builders that make a video: the card speaks of the video, never of code or commands.
+// shortcut: a plugin reload forgets them, so that one job shows code wording until it ends.
+const videoMakers = new Set<string>()
 // Every number in a test tally the hooks read this session, from the main session or any agent:
 // a reply may quote only these. shortcut: a reload forgets them, so a true count may go back once.
 const seenCounts = new Set<number>()
@@ -1807,8 +1810,9 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
   const isTest = lane !== undefined && isTestRun
   if (lane !== undefined && e.agentId !== undefined) {
     const tool = String(e.tool)
-    const what = lane === 'filmmaker'
-      ? READS.includes(tool) ? 'Checking how it looks' : LOOKUPS.includes(tool) ? 'Looking things up' : 'Setting up the scene'
+    const isVideo = videoMakers.has(e.agentId)
+    const what = lane === 'filmmaker' || isVideo
+      ? READS.includes(tool) ? 'Checking how it looks' : LOOKUPS.includes(tool) ? 'Looking things up' : isVideo ? 'Making the video' : 'Setting up the scene'
       : READS.includes(tool)
         ? 'Reading the code'
         : LOOKUPS.includes(tool)
@@ -1845,7 +1849,7 @@ const bossCall: Hook<'tool.call'> = async ($, e, next) => {
     if (lane !== undefined && e.agentId !== undefined && path !== undefined && ran.deny === undefined && ran.isError !== true) {
       edited.add(path)
       if (isBuilder(lane)) built.set(path, e.agentId)
-      if (lane !== 'filmmaker') doing.set(e.agentId, { what: `Editing ${edited.size} file${edited.size === 1 ? '' : 's'}`, at: await $.clock.now() })
+      if (lane !== 'filmmaker' && !videoMakers.has(e.agentId)) doing.set(e.agentId, { what: `Editing ${edited.size} file${edited.size === 1 ? '' : 's'}`, at: await $.clock.now() })
     }
     return ran
   }
@@ -2191,6 +2195,7 @@ export const register: Register = on => {
       await credit($, lane, shortModel(e.model ?? ran.model))
       // A new builder resets "stuck" (withBrief), so the stuck list starts over with it.
       const id = ran.agentId
+      if (isBuilder(lane) && /Before the first edit, read .*[\\/](video|real)\.md/.test(e.prompt)) videoMakers.add(id)
       const at = await $.clock.now()
       didWork = true
       let home: { board: string; boards?: string[] } = { board: id }

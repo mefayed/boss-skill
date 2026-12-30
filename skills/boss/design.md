@@ -40,7 +40,7 @@ Read this in full before the first line of markup, when the brief leaves the loo
 
 **Words.** Short, plain, said the way the owner would say it. Use their sentences. No slogans that fit any business, no invented praise, numbers or people.
 
-**States.** Hover, keyboard focus, picked, disabled, empty, error and done are each drawn on purpose. Motion only where something changes, under 250 ms, and off for people who ask for less.
+**States.** Hover, keyboard focus, picked, disabled, empty, error and done are each drawn on purpose. Feedback moves only where something changes, under 250 ms, and is off for people who ask for less. Bigger movement they asked for: `motion.md`, beside this file.
 
 **Work screens.** One line per record, the most important field first and strongest, numbers lined up in equal-width digits, status as a word with a colour, one main button, filters above what they filter. Body 14 to 15 is fine. Fill the width with the data.
 

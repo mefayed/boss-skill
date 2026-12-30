@@ -1,10 +1,10 @@
 # 3D films and pictures
 
-For an ask whose result is a film, clip, loop or picture that should look solid and real: a product, a place, an object that moves. Not for movement on a web page (menus, scrolling, charts), a slideshow of the person's own photos, flat drawings or screen recordings: those need none of this. A tool the person named wins.
+For a film, clip or loop asked to look as real as a photo, and for any 3D picture. Every other video → `video.md`, which makes solid 3D ones too, much faster. A film from here is silent; when it should have a voice, music or words, `video.md` adds them: make the sound first, give this maker its length and times, and put the finished film into `video.md`'s drawn version as the picture. Not for movement on a web page (menus, scrolling, charts), a slideshow of the person's own photos or screen recordings: those need none of this. A tool the person named wins.
 
 It is made with Blender, always the latest stable. Do this yourself, before the questions and the dispatch, every time:
 
-1. **What is here:** `blender --version`, else the app in its usual place (Mac: `/Applications/Blender.app/Contents/MacOS/Blender`).
+1. **What is here:** `blender --version`, else the app in its usual place (Mac: `/Applications/Blender.app/Contents/MacOS/Blender`). `ffmpeg -version` too: it checks the finished film for flashes. Missing → its command (`brew install ffmpeg`, `winget install --id Gyan.FFmpeg -e` or `sudo apt install ffmpeg`) joins the question of step 3; no such question, or a no → no extra question, and the report says the film was checked by eye only.
 2. **What is newest:** open https://download.blender.org/release/, take the highest `Blender<n>` folder, and in it the highest version. Never a beta, a release candidate, a daily build or a copy from another site. Can't look it up → say so in the report, never guess a number.
 3. **Same version** → go on, no question about it. **Missing or older** → one picker question, together with the others the ask needs, in everyday words: what Blender is (a free program that makes 3D films), the version they have and the newest one, and the exact command. Nothing is installed or updated before their yes; then you run that command and no other.
 

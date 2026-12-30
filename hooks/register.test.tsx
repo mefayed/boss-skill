@@ -1376,6 +1376,24 @@ test('a run with no plan starts at Build, with Plan skipped', async ($, on) => {
   expect((await card($))?.alt).toContain('Steps: Plan skipped, Build now, Check next, Done next')
 })
 
+test('a video maker shows the video, never code or commands', async ($, on) => {
+  const clock = mock.clock(on)
+  on('agent.spawn', (_, e) => ({ model: 'claude-opus', agentId: `${e.description}-id` }))
+  on('tool.call', () => ({ result: {} }))
+  const b = await spawn($, 'boss:builder', 'Bakery video', 'opus', `${BRIEF}\nFACTS: Before the first edit, read /p/skills/boss/video.md from "For the maker" to the end`)
+  const seen: string[] = []
+  for (const call of [{ tool: 'Read', file_path: '/repo/a.png' }, { tool: 'Bash', command: 'node render.mjs' }, { tool: 'Edit', file_path: '/repo/scene.js', old_string: 'a', new_string: 'b' }]) {
+    await $.tool.call({ ...call, agentId: b } as never)
+    await clock.advance(2000)
+    seen.push(/Now: ([^.]*)/.exec((await card($))?.alt ?? '')?.[1] ?? '')
+  }
+  expect(seen).toEqual(['Checking how it looks', 'Making the video', 'Making the video'])
+  const real = await spawn($, 'boss:builder', 'Shop video', 'opus', `${BRIEF}\nFACTS: Before the first edit, read /p/skills/boss/real.md`)
+  await $.tool.call({ tool: 'Bash', command: 'node real.mjs', agentId: real } as never)
+  await clock.advance(2000)
+  expect((await card($))?.alt).not.toContain('Running a command')
+})
+
 test('a new phrase holds the last one for 1.5 seconds', async ($, on) => {
   const clock = mock.clock(on)
   on('agent.spawn', (_, e) => ({ model: 'claude-haiku', agentId: `${e.description}-id` }))
