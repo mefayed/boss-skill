@@ -19,7 +19,8 @@ const RUNS_NEW = ['npx', 'pnpx', 'bunx', 'uvx', 'installer', 'msiexec', 'easy_in
 const BEFORE = [...WRAPPERS, 'doas', 'arch', 'caffeinate', 'stdbuf', 'setsid', 'eval']
 const PIPED_IN = /\b(?:curl|wget)\b[^\n;]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/
 
-export type Segment = { words: string[]; outs: string[] }
+// `isPiped`: it reads what the part before it prints.
+export type Segment = { words: string[]; outs: string[]; isPiped?: boolean }
 // Where a builder may write: the folder it runs in, its brief's REPO folders, and the session's scratchpad (null: unknown).
 export type Roots = { cwd: string; repos: string[]; scratch: string | null }
 // What every lane's guard knows: the session's scratchpad and home folder (null: unknown), where the shell starts, and
@@ -144,7 +145,9 @@ export function parse(command: string): Segment[] {
       }
     } else if (c === ';' || c === '&' || c === '|') {
       endSegment()
+      const from = i
       while (';&|'.includes(command[i + 1] ?? 'x')) i++
+      if (/^\|&?$/.test(command.slice(from, i + 1))) seg.isPiped = true
     } else if (c === '>') {
       if (word !== null && /^\d+$/.test(word)) word = null
       endWord()
@@ -328,6 +331,7 @@ function builderWrites(cmd: string, args: string[], files: string[]): string[] {
   if (cmd === 'rsync') return destination(args, files).map(p => (/^[^/]*:/.test(p) ? '~remote' : p))
   // mv changes its sources too: they leave where they were.
   if (['mv', 'touch', 'mkdir', 'truncate'].includes(cmd)) return files
+  if (isFind(cmd)) return args.filter((_, k) => /^-f(?:print[0f]?|ls)$/.test(args[k - 1] ?? ''))
   if (cmd === 'dd') return args.filter(a => a.startsWith('of=')).map(a => a.slice(3))
   const isInPlace = flagged(args, a => /^-[a-zA-Z]*i/.test(a) || a.startsWith('--in-place'))
   if ((cmd === 'sed' || cmd === 'perl') && isInPlace) return scriptFiles(args, cmd === 'sed')
@@ -352,6 +356,37 @@ function unknownTarget(targets: string[], ctx: Ctx): string | null {
   return null
 }
 
+// GNU find goes by gfind on a Mac.
+const isFind = (cmd: string) => cmd === 'find' || cmd === 'gfind'
+
+// Where a find looks: the words before its first test, its options left out; the current folder when it names none.
+function findPlaces(args: string[]): string[] {
+  const places: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (a === '-f') places.push(args[++i] ?? '.')
+    else if (a === '-D') i++
+    else if (/^-(?:[HLPEXdsx]+|O\d|-)$/.test(a)) continue
+    else if (/^[-(!\\]/.test(a)) break
+    else places.push(a)
+  }
+  return places.length === 0 ? ['.'] : places
+}
+
+// The command xargs runs, on one file of a place the find before it looks in; null when the words run no xargs.
+function fedBy(words: string[], place: string): string[] | null {
+  let i = words.findIndex(w => /(?:^|\/)xargs$/.test(w)) + 1
+  if (i === 0) return null
+  let mark: string | null = null
+  for (; (words[i] ?? '').startsWith('-'); i++) {
+    const option = words[i] ?? ''
+    if (/^-[IJ]/.test(option)) mark = option.slice(2) || (words[i + 1] ?? '')
+    if (/^-[IJLnPsdEaRS]$/.test(option)) i++
+  }
+  const rest = words.slice(i)
+  return mark === null ? [...rest, `${place}/x`] : rest.map(w => w.replaceAll(mark, `${place}/x`))
+}
+
 function commandRule(words: string[], outs: string[], ctx: Ctx): string | null {
   const { isReadOnly, cwd, roots, scratch } = ctx
   if (ctx.noInstall === true && installs(words)) return 'install anything'
@@ -371,8 +406,9 @@ function commandRule(words: string[], outs: string[], ctx: Ctx): string | null {
   const cmd = head.split('/').pop() ?? ''
   const args = words.slice(i + 1).map(a => a.replace(/\)+$/, ''))
   const files = plain(args).filter(a => a !== '--')
+  const isDelete = cmd === 'rm' || cmd === 'unlink'
   const targets = [...outs, ...(cmd === 'tee' ? files : []), ...builderWrites(cmd, args, files)].filter(p => !DEVICES.includes(p))
-  const unknown = unknownTarget([...targets, ...(cmd === 'rm' ? files : [])], ctx)
+  const unknown = unknownTarget([...targets, ...(isDelete ? files : [])], ctx)
   if (unknown !== null) return unknown
   if (isReadOnly && (cmd === 'export' ? args : words.slice(0, i)).some(w => /^GIT_(DIR|WORK_TREE)=/.test(w))) return 'point git at another folder'
   // Set or exported, these make later git commands run a program of the agent's choosing.
@@ -384,15 +420,35 @@ function commandRule(words: string[], outs: string[], ctx: Ctx): string | null {
     const at = args.findIndex(a => /^-[a-z]*c$/.test(a))
     return at >= 0 ? bashRule(args[at + 1] ?? '', isReadOnly, roots, { scratch, home: ctx.home, cwd, noInstall: ctx.noInstall }) : null
   }
-  if (cmd === 'find') {
-    const at = args.findIndex(a => ['-exec', '-execdir', '-ok'].includes(a))
-    if (at >= 0) return commandRule(args.slice(at + 1), [], ctx)
-    return isReadOnly && args.includes('-delete') ? 'run find -delete' : null
+  if (isFind(cmd)) {
+    if (isReadOnly && args.includes('-delete')) return 'run find -delete'
+    const places = findPlaces(args)
+    if (args.includes('-delete')) {
+      const lost = unknownTarget(places, ctx)
+      if (lost !== null) return lost
+      if (roots !== null && places.some(p => !inRoots(p, roots, cwd))) return 'delete files outside REPO and the scratchpad'
+    }
+    // Each command it runs is checked on a file of each place it looks in.
+    for (const [at, arg] of args.entries()) {
+      if (!['-exec', '-execdir', '-ok', '-okdir'].includes(arg)) continue
+      const rest = args.slice(at + 1)
+      // Checked as written too: `{}` is no path in the scratchpad, so a read-only agent deletes nothing this way, and nobody
+      // a folder tree. A command after the first is held to that alone.
+      const asWritten = commandRule(rest, [], ctx)
+      const isFirst = !args.slice(0, at).some(a => /^-(?:exec|ok)(?:dir)?$/.test(a))
+      if (asWritten !== null && (isFirst || /^(?:delete|run rm)/.test(asWritten))) return asWritten
+      const end = rest.findIndex((a, k) => /^\\?;$/.test(a) || (a === '+' && rest[k - 1] === '{}'))
+      for (const place of places) {
+        const rule = commandRule((end < 0 ? rest : rest.slice(0, end)).map(a => a.replaceAll('{}', `${place}/x`)), [], ctx)
+        if (rule !== null) return rule
+      }
+    }
+    return null
   }
   if (cmd === 'git') return gitRule(args, isReadOnly, cwd, scratch, words.slice(0, i))
   if (cmd === 'gh') return ghRule(args)
   if (cmd === 'curl' || cmd === 'wget') return curlRule(cmd, args)
-  if (cmd === 'rm') {
+  if (isDelete) {
     const isRecursive = flagged(args, a => a === '--recursive' || /^-[a-zA-Z]*[rR]/.test(a))
     if (isRecursive && outside(files)) return 'run rm -r outside the scratchpad'
     if (roots !== null && files.some(p => !inRoots(p, roots, cwd))) return 'delete files outside REPO and the scratchpad'
@@ -469,9 +525,19 @@ export function bashRule(command: string, isReadOnly: boolean, roots: Roots | nu
     vars.set(name, null)
   }
 
+  // Where the find that feeds this part of a pipe looks.
+  let fed: string[] = []
   for (const segment of parse(command)) {
+    if (segment.isPiped !== true) fed = []
     let h = 0
     while (NOISE.includes(segment.words[h] ?? '')) h++
+    // `for f do …` has no list and no `;`: what it runs stands in the same words.
+    if (segment.words[h] === 'for' && segment.words[h + 2] === 'do') {
+      const name = segment.words[h + 1] ?? ''
+      forget(name)
+      loops.add(name)
+      h += 3
+    }
     const raw = segment.words.slice(h)
     const first = raw[0] ?? ''
     if (first === 'cd' || first === 'pushd') {
@@ -522,11 +588,21 @@ export function bashRule(command: string, isReadOnly: boolean, roots: Roots | nu
         if (name !== undefined) forget(name)
       }
     }
-    const parts = segment.words.length
-    for (const reading of readings([...segment.words, ...segment.outs], known)) {
-      const rule = commandRule(reading.slice(0, parts), reading.slice(parts), { isReadOnly, cwd, roots, scratch, home, loops, lost, noInstall: where.noInstall })
+    const ctx: Ctx = { isReadOnly, cwd, roots, scratch, home, loops, lost, noInstall: where.noInstall }
+    const feeds: string[] = []
+    for (const reading of readings([...raw, ...segment.outs], known)) {
+      const words = reading.slice(0, raw.length)
+      const rule = commandRule(words, reading.slice(raw.length), ctx)
       if (rule !== null) return rule
+      for (const place of fed) {
+        const run = fedBy(words, place)
+        const refusal = run === null ? null : commandRule(run, [], ctx)
+        if (refusal !== null) return refusal
+      }
+      const at = words.findIndex(w => /(?:^|\/)g?find$/.test(w))
+      if (at === 0 || WRAPPERS.includes(words[0] ?? '')) feeds.push(...(at < 0 ? [] : findPlaces(words.slice(at + 1))))
     }
+    if (feeds.length > 0) fed = feeds
   }
 
   return null

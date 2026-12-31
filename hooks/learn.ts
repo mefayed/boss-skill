@@ -16,6 +16,11 @@ export const OPEN_NUDGE =
 // Reminders to the main model, like the two above: never a refusal.
 export const BUILDER_BACK =
   "Boss: builder back. List every changed file, new ones too, and open each; name any you did not. Your own re-read is not the independent check. A live write waits for the person's yes, and you run only the reviewed command. Once the piece the person can try is finished (until then the report says `built, not tried`), send the inspector with only ASK (the person's messages, verbatim, from the run file), REPO, SCRATCH and the READ-ONLY line; only after its FIRST HUMAN TEST comes back, send CONTRACT, BASELINE, ACCESS and REQUIRED (inspect.md). The report says in plain words whether it was tried the way the person would, and if not, why and what ran instead."
+// To a video maker whose film never passed check.mjs since its last drawing: its hand-back goes back once. Then to boss, which says so.
+export const FILM_BACK =
+  'Boss: this film was never checked after you last drew it. Run `node "KIT/check.mjs" <the film> --timing <its timing.json>` (made with real.mjs: add `--clips`), read what it prints, fix what fails and draw again, until its last line is `every measured point passed`. Then hand back again. If it cannot pass, say what fails and why under OPEN.'
+export const FILM_UNCHECKED =
+  'Boss: the video that came back did not pass the film check after it was last drawn. Say so in plain words in your report: `I could not check this film, so please watch it once from start to end before you use it.`'
 export const AFTER_COMPACT =
   "Boss: compaction kept only the start of the boss skill. Before the next dispatch or report, read SKILL.md from `## Protocol` (in the boss skill's base directory) and your run file. A build not yet inspected: read inspect.md before the inspector."
 export const STILL_RUNNING =

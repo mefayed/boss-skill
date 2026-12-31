@@ -59,6 +59,16 @@ export function loudest(x) {
   for (let t = 0; t === 0 || t + 2 <= end; t++) top = Math.max(top, loud(x, t, Math.min(end, t + 2)));
   return top;
 }
+// The seconds where pictures drop to dark for up to MOST seconds and come straight back: a drawing that failed, never a cut, a fade or lightning.
+export function dropped(film, MOST = 0.2) {
+  const seen = ffmpeg(['-i', film, '-an', '-vf', 'scale=160:90,signalstats,metadata=print:key=lavfi.signalstats.YAVG', '-f', 'null', '-']);
+  const all = [...seen.matchAll(/pts_time:([\d.]+)[^=]*YAVG=([\d.]+)/g)].map((m) => ({t: +m[1], y: +m[2] - 16}));
+  return all.filter(({t, y}, i) => {
+    const near = all.slice(Math.max(0, i - 60), i + 61).filter((p) => Math.abs(p.t - t) <= 1).map((p) => p.y).sort((a, b) => a - b), usual = near[Math.floor(near.length * 0.75)];
+    const back = (step) => { let k = i; while (all[k] && all[k].y < 0.4 * usual) k += step; return all[k] && all[k].y >= 0.75 * usual && Math.abs(all[k].t - t) <= MOST; };
+    return usual > 4 && y < 0.4 * usual && back(-1) && back(1);
+  }).map((p) => p.t);
+}
 // Loudness and true peak of a file, measured by ffmpeg.
 export function lufs(file, ss, t) {
   const o = ffmpeg([...(ss === undefined ? [] : ['-ss', ss, '-t', t]), '-i', file, '-vn', '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-']);

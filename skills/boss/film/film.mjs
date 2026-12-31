@@ -1,21 +1,27 @@
 // Copyright (c) 2026 Mohamed Fayed (github.com/mefayed). Source: https://github.com/mefayed/boss-skill. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
 //
-// Makes a folder for a solid (3D) film, takes stills of it, and renders it to a video, all on this computer. stage.js draws; scene.js holds the subject.
-// use: film.mjs new DIR --timing timing.json [--size 1080x1920] | stills DIR 1.5,3.6 | render DIR OUT.mp4 [--sound mix.wav] [--no-gpu]
-// `new` on a folder that is there takes the new timing and size, and keeps scene.js.
-// Ends with 0: done; 1: it failed; 2: wrong use, or the scene is not finished; 3: this computer is too slow for it, so make the drawn (flat) version.
+// Makes a folder for a 3D film, takes stills of it, and renders it to a video, all on this computer. scene.js holds the subject. Two looks:
+// solid (stage.js draws), and craft (craft.js draws: built by hand from paper, felt, wood or clay; read craft.md).
+// use: film.mjs new DIR --timing timing.json [--size 1080x1920] [--look craft] | stills DIR 1.5,3.6 | render DIR OUT.mp4 [--sound mix.wav] [--no-gpu] | sizes DIR
+// `sizes` draws nothing: it prints how large the lines of a craft film are at their largest, in percent of the short side, null where that cannot be told.
+// `new` on a folder that is there takes the new timing and size, and keeps scene.js and the look.
+// Ends with 0: done; 1: it failed; 2: wrong use, or the scene is not finished; 3: this computer is too slow for it, so make the solid version of a craft film, or the drawn (flat) version of a solid one.
 import {spawn, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import vm from 'node:vm';
-import {isMain} from './setup.mjs';
+import {dropped} from './dsp.mjs';
+import {drawing, isMain} from './setup.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url)), WISH = 8, MOST = 16; // minutes a render should take, and may take at most
+const HERE = path.dirname(fileURLToPath(import.meta.url)), WISH = 8, MOST = 16; // minutes a render should take, and may take at most; a craft film may take them all, since its moments are its soft light
 // What a film may be, best first: pictures a second, most moments laid over each other for the smear of fast movement (0: none), size.
 const WAYS = [[60, 32, 1], [60, 8, 1], [30, 8, 1], [30, 0, 1], [30, 0, 0.75], [30, 0, 0.5]];
+// A craft film never runs at 60 a second: handmade things look like a video game then. Its moments also make the soft shadows and the lens blur.
+const CRAFT_WAYS = [[30, 32, 1], [30, 8, 1], [30, 0, 1], [30, 0, 0.75], [30, 0, 0.5]];
 const CHOICES = {place: 'the place', light: 'the light source', colours: 'the colours', camera: 'the camera move', hero: 'the hero object'};
+const CRAFT_CHOICES = {stuff: 'the material', light: 'the light', colours: 'the colours', camera: 'the camera move', build: 'the things that are made', move: 'what moves'};
 const stop = (code, text) => { console.error(text); process.exit(code); };
 const read = (name, what) => { try { return fs.readFileSync(name, 'utf8'); } catch { return stop(2, `There is no ${what} here: ${name}`); } };
 
@@ -60,6 +66,38 @@ film({
 });
 `;
 
+const CRAFT_SCENE = `// What this film shows, built by hand from one material. The six choices are empty on purpose: make each one for this subject, then write it.
+// Read craft.md first. Every tool of "make" is told at the top of craft.js. Units: a figure is about 1 tall, y is up, the camera looks from +z, the table is y = 0.
+film({
+  // 1. MATERIAL. 'paper', 'felt', 'wood' or 'clay': the one the subject itself asks for. Everything obeys it, the scene changes too.
+  stuff: '',
+
+  // 2. LIGHT. (t) => ({from: [x, y, z] of the lamp, at: [x, y, z] it shines on, colour: '#rrggbb', power: about 3, soft: size of the lamp, cone: half its angle in degrees,
+  // sky: '#rrggbb' of the cool fill, fill: about .8}). It may change with the story.
+  light: null,
+
+  // 3. COLOURS. {name: '#rrggbb', ...}, given to build as its second word. Few, and one kept for the thing the story turns on.
+  colours: {},
+
+  // 4. CAMERA MOVE. (t) => ({eye: [x, y, z], look: [x, y, z], focus: [x, y, z], lens: 3 is a natural view and 6 a close one, blur: 1 is a real close-up lens, exposure, warm: -1 cold to 1 warm}).
+  // ramp(t, from second, to second, a, b) goes from a to b, softly. Two shots: t < 2 ? {...} : {...}.
+  camera: null,
+
+  // 5. WHAT IS MADE, once. (make, colour) => { const door = make.cut(...); make.add(door); return {door}; }
+  build: null,
+
+  // 6. WHAT MOVES. (t, things) => {}, a plain function of the second: put every moving thing in its place each time, no clock, no Math.random.
+  move: null,
+
+  // The table and the room behind it, out of focus: table: '#rrggbb', wall: '#rrggbb', things: false for an empty room. room: null leaves both out.
+  // room: {},
+  // Letters: names from the kit ('Fraunces', 'Bricolage Grotesque', 'Cairo'), or a file beside this one ('Brand.woff2', used as Brand). The first is the usual one.
+  // fonts: [],
+  // The lines are made of the material: make.sign and make.letters, at the times in make.lines. To lay them flat over the picture instead:
+  // words: {at: [left, top], width, size, weight, font, colour, align, shadow, name, nameSize}, in percent as in the solid look.
+});
+`;
+
 // ---- what is on this computer
 function hyperframes() {
   const name = process.platform === 'win32' ? 'hyperframes.cmd' : 'hyperframes', at = (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).map((d) => path.join(d, name)).find((f) => fs.existsSync(f));
@@ -81,19 +119,36 @@ export function ffmpeg(args, cwd) {
 }
 
 // ---- the folder
+// Pages of modules load late, so the promise the renderer waits for is made before them, and a file that never loads says so.
+const CRAFT_PAGE = `<script>
+(window.__hf??={}).buildReady={...window.__hf.buildReady,stage:new Promise((done,bad)=>{window.CRAFT={done,bad}})};
+addEventListener('error',(e)=>{if(!e.message&&!e.target.src)return;const m=e.error?.stack?e.message+'\\n'+e.error.stack:e.message||'could not load '+e.target.src;console.log('STAGE '+JSON.stringify({error:m}));CRAFT.bad(new Error(m))},true);
+</script>
+<script type="module" src="craft.js"></script>
+<script type="module" src="scene.js"></script>`;
 export function vendorGsap(dir) {
   const vendor = path.join(hyperframes(), 'dist', 'vendor', 'npm'), gsap = newest(fs.readdirSync(vendor).filter((d) => d.startsWith('gsap@')));
   fs.copyFileSync(path.join(vendor, gsap, 'dist', 'gsap.min.js'), path.join(dir, 'gsap.min.js'));
 }
-function make(dir, timingFile, size) {
+// The files that draw, beside the page: always the newest of the kit.
+function tools(dir, craft) {
+  for (const f of craft ? ['stage.js', 'craft.js', 'animal.js'] : ['stage.js', 'person.js']) if (f !== 'animal.js' || fs.existsSync(path.join(HERE, f))) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
+  if (!craft) return;
+  const from = drawing() ?? stop(1, `The 3D drawing library is not here. This fetches it: node "${path.join(HERE, 'setup.mjs')}" get --silent`);
+  for (const f of ['three.module.js', 'three.core.js']) fs.copyFileSync(path.join(from, f), path.join(dir, f));
+}
+const isCraft = (page) => page.includes('src="craft.js"');
+function make(dir, timingFile, size, look) {
   let timing;
   try { timing = JSON.parse(read(timingFile, 'timing file')); } catch { stop(2, `This is not a timing file: ${timingFile}`); }
   if (!(timing.seconds > 0) || !/^[\w-]+$/.test(timing.lang) || !Array.isArray(timing.lines) || !timing.lines.every((l) => l.start >= 0 && l.end >= l.start && Array.isArray(l.words))) stop(2, `This timing file has no language, length or timed words: ${timingFile}`);
   const [w, h] = /^\d+x\d+$/.test(size) ? size.split('x').map(Number) : [];
   if (!w || !h || w % 2 || h % 2) stop(2, 'The size must be two even numbers, like 1920x1080 or 1080x1920.');
+  const old = path.join(dir, 'index.html'), craft = fs.existsSync(old) ? isCraft(fs.readFileSync(old, 'utf8')) : look === 'craft';
+  if (!craft && look === 'craft') stop(2, `This folder holds a film with the solid look. Make the craft film in a new folder.`);
   fs.mkdirSync(dir, {recursive: true});
   vendorGsap(dir);
-  for (const f of ['stage.js', 'person.js']) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
+  tools(dir, craft);
   fs.writeFileSync(path.join(dir, 'fonts.css'), '');
   fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html><html lang="${timing.lang}" data-composition-variables='[{"id":"scale","type":"number","label":"Picture scale","default":1}]'><head><meta charset="utf-8"><link rel="stylesheet" href="fonts.css"><style>
 html,body{margin:0;background:#000}#root{position:relative;width:${w}px;height:${h}px;overflow:hidden}#c{position:absolute;inset:0;width:${w}px;height:${h}px}
@@ -102,13 +157,13 @@ html,body{margin:0;background:#000}#root{position:relative;width:${w}px;height:$
 <script src="gsap.min.js"></script>
 <script>window.__timelines={main:gsap.timeline({paused:true})};window.__timelines.main.set({},{},${timing.seconds});window.TIMING=${JSON.stringify(timing).replaceAll('<', '\\u003c')};</script>
 <script src="stage.js"></script>
-<script src="person.js"></script>
-<script src="scene.js"></script>
+${craft ? CRAFT_PAGE : `<script src="person.js"></script>
+<script src="scene.js"></script>`}
 </body></html>
 `);
   const scene = path.join(dir, 'scene.js'), kept = fs.existsSync(scene);
-  if (!kept) fs.writeFileSync(scene, SCENE);
-  console.log(`${kept ? 'Took the new timing and size, and kept' : 'Ready. Now make the five choices in'} ${scene}`);
+  if (!kept) fs.writeFileSync(scene, craft ? CRAFT_SCENE : SCENE);
+  console.log(`${kept ? 'Took the new timing and size, and kept' : `Ready. Now make the ${craft ? 'six' : 'five'} choices in`} ${scene}`);
 }
 // Puts the files of the named fonts beside the page. A font has one file for each alphabet, and Amiri one for each weight.
 const ALPHABETS = {arabic: 'U+0600-06FF,U+0750-077F,U+0870-08FF,U+200C-200F,U+FB50-FDFF,U+FE70-FEFC', 'latin-ext': 'U+0100-02FF,U+1E00-1EFF,U+20A0-20C0,U+2C60-2C7F,U+A720-A7FF', vietnamese: 'U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB'};
@@ -131,17 +186,17 @@ export function letters(dir, names, lang) {
   fs.writeFileSync(path.join(dir, 'fonts.css'), css.join(''));
 }
 function open(dir) {
-  const page = read(path.join(dir, 'index.html'), 'film folder'), source = read(path.join(dir, 'scene.js'), 'scene.js');
+  const page = read(path.join(dir, 'index.html'), 'film folder'), craft = isCraft(page), choices = craft ? CRAFT_CHOICES : CHOICES, source = read(path.join(dir, 'scene.js'), 'scene.js');
   let scene;
   const room = vm.createContext({film: (s) => { scene = s; }});
   vm.runInContext(fs.readFileSync(path.join(HERE, 'person.js'), 'utf8'), room);
   try { vm.runInContext(source, room, {filename: 'scene.js'}); } catch (e) { stop(1, `scene.js line ${/scene\.js:(\d+)/.exec(e.stack)?.[1] ?? '?'}: ${e.message}`); }
   if (!scene) stop(1, 'scene.js never calls film({...}).');
-  const bare = (x) => !x || (typeof x === 'string' ? !x.trim() : typeof x === 'object' && !Object.keys(x).length), empty = Object.keys(CHOICES).filter((k) => bare(scene[k])).map((k) => `${CHOICES[k]} (${k})`);
+  const bare = (x) => !x || (typeof x === 'string' ? !x.trim() : typeof x === 'object' && !Object.keys(x).length), empty = Object.keys(choices).filter((k) => bare(scene[k])).map((k) => `${choices[k]} (${k})`);
   if (empty.length) stop(2, `scene.js is not finished. Still empty: ${empty.join(', ')}.`);
   letters(dir, scene.fonts ?? [], /lang="([\w-]+)"/.exec(page)[1]);
-  for (const f of ['stage.js', 'person.js']) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
-  return {scene, source, seconds: +/data-duration="([\d.]+)"/.exec(page)[1]};
+  tools(dir, craft);
+  return {scene, source, page, craft, seconds: +/data-duration="([\d.]+)"/.exec(page)[1]};
 }
 
 // ---- drawing a few pictures straight in the browser: tells mistakes with their line, and how long a picture takes
@@ -162,10 +217,10 @@ function told(error, {scene, source}) {
     return `scene.js line ${row}: ${text}\n    ${line.trim().slice(0, 160)}`;
   }))].slice(0, 8).join('\n') || error.split('\n').slice(0, 3).join('\n');
 }
-// The middle time of one picture in milliseconds.
-async function probe(dir, film, times, scale, gpu = true, fps = 60, smear = 32) {
+// Opens the page in the browser and gives back what the stage says about it.
+async function visit(dir, film, query, gpu) {
   const angle = gpu ? {darwin: 'metal', win32: 'd3d11', linux: 'gl-egl'}[process.platform] ?? 'default' : 'swiftshader', url = pathToFileURL(path.join(dir, 'index.html'));
-  url.search = `probe=${times.join(',')}&scale=${scale}&fps=${fps}&smear=${smear}`;
+  url.search = query;
   const child = spawn(browser(), ['--no-sandbox', '--allow-file-access-from-files', '--use-gl=angle', `--use-angle=${angle}`, ...(gpu ? ['--ignore-gpu-blocklist'] : ['--enable-unsafe-swiftshader']), '--enable-logging=stderr', '--remote-debugging-port=0', url.href], {stdio: ['ignore', 'ignore', 'pipe']});
   const got = await new Promise((done) => {
     let log = '';
@@ -175,9 +230,21 @@ async function probe(dir, film, times, scale, gpu = true, fps = 60, smear = 32) 
     child.on('close', () => { clearTimeout(late); done({error: `the browser stopped: ${log.trim().split('\n').pop()}`}); });
   });
   child.kill();
-  if (got.error?.includes('drawn (flat) version')) stop(3, got.error.split('\n')[0]);
+  if (/(drawn \(flat\)|solid) version/.test(got.error)) stop(3, got.error.split('\n')[0]);
   if (got.error) stop(1, told(got.error, film));
-  return got.took.reduce((a, b) => a + b, 0) / got.took.length;
+  return got;
+}
+// The middle time of one picture in milliseconds.
+async function probe(dir, film, times, scale, gpu = true, fps = 60, smear = 32) {
+  const {took} = await visit(dir, film, `probe=${times.join(',')}&scale=${scale}&fps=${fps}&smear=${smear}`, gpu);
+  return took.reduce((a, b) => a + b, 0) / took.length;
+}
+// Always measured from the scene as it is now, and kept nowhere, so no old size can speak for a new film. It leaves the graphics chip alone.
+async function sizes(dir) {
+  const film = open(dir);
+  if (!film.craft) stop(2, 'Only a film with the craft look has words to measure in the picture.');
+  const got = (await visit(dir, film, 'sizes', false)).sizes ?? stop(1, 'Measuring the words took over 4 minutes.');
+  console.log(JSON.stringify(JSON.parse(/window\.TIMING=(.*);<\/script>/.exec(film.page)[1]).lines.map(({text}, i) => ({text, size: got[i]}))));
 }
 
 async function stills(dir, list) {
@@ -191,21 +258,33 @@ async function stills(dir, list) {
 async function render(dir, out, sound, gpu) {
   const film = open(dir), {seconds} = film, spread = (n) => Array.from({length: n}, (_, i) => +((i + 0.5) / n * seconds).toFixed(2));
   if (sound) read(sound, 'sound file');
-  const plain = await probe(dir, film, [0.1, 0.35, 0.6, 0.9].map((k) => +(k * seconds).toFixed(2)), 0.5, gpu, 30, 0);
-  const minutes = ([fps, , scale], whole) => (15 + seconds * fps * (whole * scale * scale + 55) / 1000) / 60; // whole: a picture at full size
+  const times = [0.1, 0.35, 0.6, 0.9].map((k) => +(k * seconds).toFixed(2)), minutes = (fps, ms) => (15 + seconds * fps * (ms + 55) / 1000) / 60;
+  const ways = film.craft ? CRAFT_WAYS : WAYS, wish = film.craft ? MOST : WISH;
+  // Part of a picture's time is the same at every size, so full size seldom takes four times half size: measure it, unless even half size is too slow.
+  const half = await probe(dir, film, times, 0.5, gpu, 30, 0), full = minutes(30, half) > wish ? Infinity : await probe(dir, film, times, 1, gpu, 30, 0);
+  const grow = full === Infinity ? 4 : Math.max(1, full / half), plain = (scale) => half * (1 + (grow - 1) * (scale * scale - 0.25) / 0.75);
   let way, need;
-  for (way of WAYS) { // the smear is measured only where the plain picture is quick enough, so a slow computer waits no longer
-    need = minutes(way, plain * 4);
-    if (need <= WISH && way[1]) need = minutes(way, await probe(dir, film, spread(20), 1, gpu, way[0], way[1]));
-    if (need <= WISH) break;
+  for (way of ways) { // the smear is measured only where the plain picture is quick enough, so a slow computer waits no longer
+    need = minutes(way[0], plain(way[2]));
+    if (need <= wish && way[1]) need = minutes(way[0], await probe(dir, film, spread(film.craft ? 8 : 20), 1, gpu, way[0], way[1]));
+    if (need <= wish) break;
   }
   const [fps, smear, scale] = way, frames = Math.round(seconds * fps), about = need < 1 ? 'under a minute' : `about ${Math.ceil(need)} minutes`;
-  if (need > MOST) stop(3, `This computer is too slow for the solid picture (${need === Infinity ? 'the first pictures took over 4 minutes' : `${about} even at half size`}): make the drawn (flat) version of this film instead.`);
-  const less = [fps < 60 && 'only 30 pictures a second', smear < 32 && (smear ? 'a simpler smear on fast movement' : 'no smear on fast movement'), scale < 1 && `drawn at ${scale * 100}% size and enlarged`].filter(Boolean).join(', ');
+  if (need > MOST) stop(3, `This computer is too slow for the ${film.craft ? 'craft' : 'solid'} picture (${need === Infinity ? 'the first pictures took over 4 minutes' : `${about} even at half size`}): make the ${film.craft ? 'solid' : 'drawn (flat)'} version of this film instead.`);
+  const less = [fps < ways[0][0] && 'only 30 pictures a second', smear < 32 && (smear ? 'a simpler smear on fast movement' : 'no smear on fast movement'), scale < 1 && `drawn at ${scale * 100}% size and enlarged`].filter(Boolean).join(', ');
   console.log(`Rendering ${frames} pictures, ${fps} a second, ${about}${less ? `. To keep it that short: ${less}` : ''}.`);
   const silent = path.join(dir, 'picture.mp4');
   // Named, never left to HyperFrames: its own choice also times drawing without the graphics chip, and a heavy scene hangs there. probe() has drawn on this chip already.
-  pages(['render', dir, '-q', 'delivery', '-f', String(fps), '-o', silent, '--variables', JSON.stringify({scale, fps, smear}), '--quiet', gpu ? '--browser-gpu' : '--no-browser-gpu']);
+  const draw = () => pages(['render', dir, '-q', 'delivery', '-f', String(fps), '-o', silent, '--variables', JSON.stringify({scale, fps, smear}), '--quiet', gpu ? '--browser-gpu' : '--no-browser-gpu']);
+  draw();
+  // A graphics chip under heavy load gives up without a word, and its pictures come out dark: once is bad luck, twice is not.
+  const first = dropped(silent);
+  if (first.length) { console.log('Some pictures came out dark. Drawing the film once more.'); draw(); }
+  const lost = first.length ? dropped(silent) : [];
+  // The chip never fails on the same pictures twice: those are the scene's own.
+  if (lost.length) stop(1, String(lost) === String(first)
+    ? `The same ${lost.length} pictures go dark both times, from ${lost[0].toFixed(2)} s: the scene does that. If you meant it, leave some light in those pictures, because black for a moment looks like a fault.`
+    : `The graphics chip dropped ${lost.length} pictures, twice. Close other heavy programs, or wait for other films to finish, then render again.`);
   fs.mkdirSync(path.dirname(path.resolve(out)), {recursive: true});
   ffmpeg(['-i', silent, ...(sound ? ['-i', sound, '-map', '0:v', '-map', '1:a', '-af', 'apad', '-c:a', 'aac', '-b:a', '256k'] : ['-an']), '-c:v', 'copy', '-t', String(seconds), '-movflags', '+faststart', out]);
   fs.rmSync(silent);
@@ -219,9 +298,10 @@ if (isMain(import.meta.url)) {
     else if (rest[i].startsWith('--')) flags[rest[i].slice(2)] = rest[++i] ?? '';
     else plain.push(rest[i]);
   }
-  const allowed = {new: ['timing', 'size'], stills: [], render: ['sound', 'slow']}[what];
-  if (!allowed || !dir || Object.keys(flags).some((f) => !allowed.includes(f)) || Object.values(flags).includes('') || plain.length !== (what === 'new' ? 0 : 1) || (what === 'new' && !flags.timing)) stop(2, 'use: film.mjs new DIR --timing timing.json [--size 1080x1920] | stills DIR 1.5,3.6 | render DIR OUT.mp4 [--sound mix.wav] [--no-gpu]');
-  if (what === 'new') make(dir, flags.timing, flags.size ?? '1920x1080');
+  const allowed = {new: ['timing', 'size', 'look'], stills: [], render: ['sound', 'slow'], sizes: []}[what];
+  if (!allowed || !dir || Object.keys(flags).some((f) => !allowed.includes(f)) || Object.values(flags).includes('') || plain.length !== (['new', 'sizes'].includes(what) ? 0 : 1) || (what === 'new' && !flags.timing) || ![undefined, 'craft'].includes(flags.look)) stop(2, 'use: film.mjs new DIR --timing timing.json [--size 1080x1920] [--look craft] | stills DIR 1.5,3.6 | render DIR OUT.mp4 [--sound mix.wav] [--no-gpu] | sizes DIR');
+  if (what === 'new') make(dir, flags.timing, flags.size ?? '1920x1080', flags.look);
   if (what === 'stills') await stills(dir, plain[0]);
+  if (what === 'sizes') await sizes(dir);
   if (what === 'render') await render(dir, plain[0], flags.sound, !flags.slow);
 }

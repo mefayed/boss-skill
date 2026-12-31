@@ -60,8 +60,8 @@ function pace(times: number[]): number | null {
 export async function lookAt($: $, film: BossLiveFilm, since: number): Promise<FilmLook | null> {
   if (film.dir === null) return null
   const list = (path: string) => $.fs.list(path).catch(() => [])
-  let best: FilmLook | null = null
-  let bestAt = -1
+  let hasPreview = false
+  const looks: (FilmLook & { at: number })[] = []
   const folders = [{ name: '', depth: 0 }]
   for (const { name, depth } of folders) {
     const entries = await list(`${film.dir}${name}`)
@@ -73,14 +73,14 @@ export async function lookAt($: $, film: BossLiveFilm, since: number): Promise<F
     const total = named !== null && named > 0 && named >= times.length ? named : null
     const newestAt = times.at(-1) ?? 0
     const isPreview = /preview/i.test(name)
+    if (isPreview && times.length > 0) hasPreview = true
     // Stills and a preview from before this render are not what is drawn now.
     if (film.from !== undefined && times.length > 0 && newestAt < film.from && (isPreview || total === null)) continue
     const at = times.length === 0 ? (film.from ?? 0) : newestAt
-    if (at < bestAt) continue
-    bestAt = at
-    best = { done: times.length, total, isPreview, newestAt, paceMs: pace(times.filter(time => time >= since)), anyPaceMs: pace(times) }
+    looks.push({ at, done: times.length, total, isPreview, newestAt, paceMs: pace(times.filter(time => time >= since)), anyPaceMs: pace(times) })
   }
-  return best
+  // A preview with pictures is drawn: an empty preview folder beside it is an old one, emptied.
+  return looks.filter(one => one.done > 0 || !(one.isPreview && hasPreview)).reduce<(typeof looks)[number] | null>((best, one) => (best === null || one.at >= best.at ? one : best), null)
 }
 
 // Whether pictures are being drawn now, as far as the files can say.
@@ -113,5 +113,12 @@ export function filmWords(look: FilmLook | null, film: BossLiveFilm, now: number
   return look.paceMs === null ? count : `${count} · ${left((look.total - look.done) * look.paceMs)}`
 }
 
-// A film agent's reply that hands the preview over: a planned stop, not a finished film. The caller reads a STATUS line first.
-export const isPreviewStop = (answer: string) => /^[\s*#>_-]*PREVIEW\b[\s*_]*:/m.test(answer)
+// A film agent's reply that is no finished film: a rough look at the characters, the preview, or a film the person dropped.
+// The caller reads a STATUS line first.
+export const stopOf = (answer: string) => (/^[\s*#>_-]*(LOOK|PREVIEW|DROPPED)\b[\s*_]*:/m.exec(answer)?.[1] ?? null) as 'LOOK' | 'PREVIEW' | 'DROPPED' | null
+
+// What a message to a film's agent says of a film reported finished: it stays, or it goes too; null for neither.
+export const fateOf = (message: string) => (/\bfinished film stays\b/i.test(message) ? 'stays' : /(?<!not |n['’]t |never )\b(?:delete|drop) the (?:finished |whole )?film\b/i.test(message) ? 'goes' : null)
+
+// A video maker's planned stop before its long drawing: stills for fresh eyes. The caller reads a STATUS line first here too.
+export const handsStills = (answer: string) => /^[\s*#>_`-]*STILLS\b[\s*_]*:/m.test(answer)

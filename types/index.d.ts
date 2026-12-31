@@ -6,6 +6,8 @@ export type BossLiveLane =
   | 'errand'
   | 'inspector'
   | 'reader'
+  // Looks once, with fresh eyes, at a film's stills before it is drawn.
+  | 'viewer'
   | 'fable-advisor'
   | 'advocate'
   | 'codex'
@@ -42,6 +44,11 @@ export type BossLiveJob = {
   // A film agent's: its pictures, and whether its turn ended before the film did (it waits for the pictures, or handed a preview over).
   film?: BossLiveFilm
   isMidway?: true
+  // What it handed over last is a rough look at the characters, not the preview.
+  isLook?: true
+  // A builder that makes a video, and whether its turn ended with stills for fresh eyes to look at: it goes on when a message wakes it.
+  isVideo?: true
+  isStills?: true
   // The board it works on, and an inspector's: every board it tries.
   board?: string
   boards?: string[]

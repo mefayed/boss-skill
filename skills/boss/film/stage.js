@@ -339,6 +339,7 @@ function start(scene) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); bind(done, true); gl.generateMipmap(gl.TEXTURE_2D);
     gl.useProgram(lens.p); lens.whole('src', 2); lens.set('res', [SW, SH]); lens.set('time', t); lens.set('expo', c.exposure); gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (dust) floating(t, focus, c.blur, colour(l.colour));
+    if (gl.isContextLost()) document.documentElement.style.filter = 'brightness(0)'; // words over an empty picture would hide the loss from the check
     if (gl.isContextLost()) throw new Error('The graphics chip gave up on this picture: make the scene simpler, or the drawn (flat) version.');
     say(t);
   }

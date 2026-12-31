@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Mohamed Fayed (github.com/mefayed). Source: https://github.com/mefayed/boss-skill. SPDX-License-Identifier: Apache-2.0. See LICENSE and NOTICE.txt.
 //
-// Fetches the free parts of a film (the voice, the program that speaks it, a speech checker, instruments, two programs, five fonts) and
+// Fetches the free parts of a film (the voice, the program that speaks it, a speech checker, instruments, two programs, five fonts, a 3D drawing library) and
 // tells what is here.
 // use: setup.mjs check|get [--silent: for a film without a voice or with a person's recording | --song: only what a sung film needs, so no speaking voice |
 // --photos: also the photo maker, for a real film without clips or photos], or setup.mjs font cairo [--lang ar], which prints the font file to copy beside a page.
@@ -85,6 +85,7 @@ const PACKAGES = {
   'spessasynth_core': '2/wq9pcn5ER2/wQxVThX6ARBjL3saMR5SSSD5pGyf5huU/ywbqTRpMWTpNgAtnLtR81OebBQRmInHQZWU2dsSg==',
   'stb-vorbis': 'Ie2aMUt/su9FkfDefNy0Zmbx1U3/UO8MQU0vpdPfrymgGL4DaWXt17aT6KX7ZjrpLHicij4x+e3pTtGQEP3duw==',
   'fflate': 'tbZNuJrLwGUp3zshBtdy4W+ORxZuIh8a5ilyIEQDC5rY1f3U20JMry0Ll3WBzU58EZKsEuJFXhb5gwv8CsPvgA==',
+  'three': 'GaivmqgAanchd5Jcw3qV2BY6HwWjkJsYDIuG7MHFNAiVFqrJJjgUtZR+wfCNNIfoWb7pFGcI5nywzfeyvCamYg==',
   'sherpa-onnx-darwin-arm64': 's4NckU2HXB+cdWVELMnSGcTEzPUXB4lHGipESIuCWnUdsLWE68YmGuxczykgaWqci5uHFp2Szd19YRcjsSAv4Q==',
   'sherpa-onnx-darwin-x64': '5xy7EAeHETMxumpvH9XVNCu6ObK9SuSdqgYUoU73Ov3POAh7VM0axUGjPrfenRrdfkoomcs2jaTg48NvHama1Q==',
   'sherpa-onnx-linux-arm64': 'iou2bxfwlEhQ+mx5D44dBL3RtpkZGdPmpFUrNEy2wORZRVJHZKSI4o+GyafWw/IkCpRF9eCGGZtFM0K1Nx6eMA==',
@@ -99,10 +100,11 @@ const PACKAGES = {
   '@fontsource/amiri': 'LY447gskiKr+aOMyewjcTxNZ+5/7O89lCmjr3cCs5+3sa7QRre8nhumtCdziHVlZwdqGWR/1gqedd2eiIe3XWw==',
 };
 const NATIVE = `sherpa-onnx-${SYSTEM.replace('win32', 'win')}`;
-// Two parts come from npm: [name@version to ask for], and what must be there afterwards.
+// Three parts come from npm: [name@version to ask for], and what must be there afterwards.
 const NPM = {
   programs: {what: 'programs that run the checker and the instruments', mb: 14, ask: ['sherpa-onnx-node@2.0.4', 'spessasynth_core@4.4.16', 'stb-vorbis@0.0.8'], holds: ['sherpa-onnx-node', 'spessasynth_core', 'stb-vorbis', 'fflate', NATIVE]},
   fonts: {what: 'fonts', mb: 4, ask: [...new Set(Object.values(FONTS).map(([name, version]) => `${name}@${version}`))], holds: [...new Set(Object.values(FONTS).map((x) => x[0]))]},
+  drawing: {what: '3D drawing library (three@0.188.0)', mb: 19, ask: ['three@0.188.0'], holds: ['three']},
 };
 
 export const file = (part, name = '') => path.join(HOME, FILES[part].dir, name);
@@ -132,6 +134,9 @@ function wrongPackages({holds}) {
   if (!holds.every((x) => got[`node_modules/${x}`] && fs.existsSync(path.join(HOME, 'node_modules', x, 'package.json')))) return null;
   return holds.filter((x) => got[`node_modules/${x}`].integrity !== `sha512-${PACKAGES[x]}`);
 }
+
+// Where the two files of the drawing library are; null while they are not here with the right fingerprint.
+export const drawing = () => wrongPackages(NPM.drawing)?.length === 0 ? path.join(HOME, 'node_modules', 'three', 'build') : null;
 
 // What a job needs, as [id, what it is, MB, is it here]. Without spoken words: no voice and no checker.
 // Sung: the song maker and the checker; the song brings its own voice and band. With made photos: the photo maker too.

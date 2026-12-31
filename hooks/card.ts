@@ -1,15 +1,13 @@
 // The boss card as one SVG, for the surfaces that draw images (VS Code,
-// Desktop, mobile). One look, and one calm colour at a time that names the stage:
-// violet planning, blue building, teal testing, amber your turn, green proven, red
-// failed, grey when finished unproven. It is drawn only on the status mark, the stage
-// word and the current step; all else is monochrome. Light and dark are in the same
-// image, switched by the system's setting. Motion rules:
-// - One loop, only while the team works: a light crosses the current step, phased
-//   on the wall clock, so a new image picks it up where the old one left it.
-// - Every other effect plays once, keyed to the time its event happened:
-//   animation-delay = stagger - (ms since), fill both.
-//   The SVG is replaced when its content changes, so this lands an old effect on
-//   its last frame instead of replaying it.
+// Desktop, mobile). One big symbol names the stage, the work's own name stands in
+// large words, one short line says what goes on, and a road map says how far it is.
+// One calm colour at a time: violet planning, blue building, teal testing, amber your
+// turn, green proven, red failed, grey when finished unproven. Light and dark are in
+// the same image, switched by the system's setting. Motion rules:
+// - A real step of the team's work sends one ripple out of the symbol, once.
+// - One loop, only while the team works: the symbol's ground glows softly, phased on
+//   the wall clock, so a new image picks it up where the old one left it.
+// - Nothing else moves, and with no step for minutes the glow rests too.
 // - The markup's own attributes are the resting frame, so reduced motion and late
 //   redraws always land on a complete, readable card.
 
@@ -18,75 +16,79 @@ export type CardKind = 'working' | 'turn' | 'done' | 'failed' | 'still'
 
 export type CardModel = {
   kind: CardKind
-  // The colour of a working stage; the other kinds have their own.
+  // The colour and symbol of a working stage; the other kinds have their own.
   hue: 'plan' | 'build' | 'check' | null
   // The stage word: "Testing", "Your turn", "Done".
   stage: string
-  // Beside it, what happens right now, and when that phrase last changed.
-  doing: string
-  doingAt: number | null
-  // A count with its time left: shown whole, and the team's names give way to it when there is no room for both.
-  isCount?: boolean
+  // The work's own name, in large words.
+  title: string
+  // What goes on, in one short line, and the sign before it: a dot for a new step, a clock for a long one.
+  line: string
+  mark?: 'dot' | 'clock' | null
+  // Beside the line, behind a thin rule: what another agent does.
+  also?: string | null
+  // At the right of the line: "2 of 4 checks passed".
+  count?: string | null
   clock: string | null
-  task: string | null
-  team: { role: string; state: 'run' | 'done' | 'stopped' }[]
-  proof: {
-    test: string
-    // At the right of the row: "1 of 4 proven", "Check 3 of 4 failed".
-    word: string
-    // A file the pass proved changed since: the words ask for a re-check, muted.
-    isStale: boolean
-    checks: ('pass' | 'fail' | 'pending')[]
-    // When the inspector reported the checks.
-    checkAt: number | null
-  } | null
-  // Plan › Build › Check › Done, and when the current one began. `open`: reached, not passed.
+  // Plan, Build, Check, Done. `open`: reached, not passed.
   steps: { label: string; state: 'done' | 'skipped' | 'current' | 'failed' | 'open' | 'next' }[]
+  // When the card first drew the newest real step.
   stepAt: number | null
-  // When this stage began: times the tick, the cross and the coloured step.
-  stageAt: number | null
+  // Nothing new for minutes.
+  isCalm: boolean
   now: number
 }
 
 export const CARD_HEIGHT = 118
 const W = 680
-const L = 18
-const R = 662
-// Where the text starts, and the Task and Your test sentences.
-const TX = 40
-const VX = 104
-// The light's loop, and the longest an entrance is counted as old.
-const LOOP_MS = 2400
-const OLD_MS = 100_000
-// More checks than this are told by the count alone.
-const MAX_PIPS = 8
+// The symbol's column, and where the words start and end.
+const CX = 66
+const CY = 41
+const STAGE_W = 96
+const L = 140
+const R = 656
+const GLOW_MS = 5000
+const RIPPLE_MS = 1150
 
 const CSS = `
-svg{--surface:rgba(255,255,255,.04);--line:rgba(255,255,255,.08);--t1:#ededed;--t2:#a8a8a8;--t3:#868686;
---track:rgba(255,255,255,.11);--fill:rgba(255,255,255,.62);--knock:#161616;
---plan:#a895f7;--build:#6eaaf5;--check:#48c2c8;--turn:#f5a623;--done:#3ecf8e;--failed:#ff6166;--still:#a8a8a8}
-@media (prefers-color-scheme:light){svg{--surface:rgba(0,0,0,.025);--line:rgba(0,0,0,.09);--t1:#171717;--t2:#5c5c5c;--t3:#767676;
---track:rgba(0,0,0,.09);--fill:rgba(0,0,0,.58);--knock:#fff;
---plan:#6a50d3;--build:#1d68c9;--check:#0b7a85;--turn:#a86500;--done:#17813f;--failed:#d4222b;--still:#5c5c5c}}
-text{font-family:-apple-system,"SF Pro Text","Segoe UI",system-ui,Inter,sans-serif;font-size:12.5px;fill:var(--t2)}
-.h{font-size:16px;letter-spacing:-.01em;fill:var(--t1)}.b{font-size:13.5px}.w6{font-weight:600}
-.t1{fill:var(--t1)}.t2{fill:var(--t2)}.t3{fill:var(--t3)}.num{font-variant-numeric:tabular-nums}
-.c{fill:var(--c)}
-.surface{fill:var(--surface);stroke:var(--line)}.track{fill:var(--track)}.live{fill:var(--c);fill-opacity:.3}.fill{fill:var(--fill)}
-.ring{fill:none;stroke:var(--c);stroke-width:1.5}.soft{stroke-opacity:.45}
-.skip{stroke:var(--track);stroke-width:3;stroke-dasharray:.5 7;stroke-linecap:round}
-.open{fill:none;stroke:var(--t3);stroke-opacity:.7}.dim{fill-opacity:.55}
-.knock{fill:none;stroke:var(--knock);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1}
-.sh{stop-color:var(--c)}.half{display:none}
-@keyframes sweep{0%{transform:translateX(0)}78%,100%{transform:translateX(232px)}}
-@keyframes fade{from{fill-opacity:0}to{fill-opacity:1}}
-@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
-@keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
-.sheen{animation:sweep 2.4s cubic-bezier(.45,0,.55,1) infinite}
-.fade{animation:fade .32s cubic-bezier(.2,.7,.2,1) both}
-.grow{transform-box:fill-box;transform-origin:0 50%;animation:grow .5s cubic-bezier(.2,.7,.2,1) both}
-.draw{animation:draw .36s cubic-bezier(.3,.7,.2,1) both}
-@media (prefers-reduced-motion:reduce){.sheen,.fade,.grow,.draw{animation:none}.sheen{display:none}.half{display:inline}}`.replace(/\n/g, '')
+svg{--bg:#252526;--edge:#39393b;--ink:#f4f4f5;--muted:#b4b4ba;--faint:#939399;
+--plan:#b8a5fb;--build:#82baff;--check:#65d5ca;--turn:#e9bc76;--done:#69d9a0;--failed:#f2938f;--still:#b4b4ba}
+@media (prefers-color-scheme:light){svg{--bg:#fafafa;--edge:#e4e4e7;--ink:#18181b;--muted:#62626b;--faint:#707078;
+--plan:#6446c4;--build:#185fc0;--check:#08736b;--turn:#895608;--done:#137448;--failed:#b3363a;--still:#62626b}}
+text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:15px;fill:var(--muted)}
+.title{font-size:19px;font-weight:560;fill:var(--ink)}
+.stage{font-size:14px;font-weight:600;fill:var(--c)}.count{font-size:14px;font-weight:550;fill:var(--c)}
+.time{font-size:14px;font-variant-numeric:tabular-nums}
+.road{font-size:12.5px}.now{font-weight:600;fill:var(--ink)}.next{fill:var(--faint)}
+.card{fill:var(--bg);stroke:var(--edge)}.rule{stroke:var(--edge)}
+.c{fill:var(--c)}.bar{fill:var(--edge)}.past{fill:var(--muted)}.open{fill:none;stroke:var(--faint)}
+.skip{stroke:var(--edge);stroke-width:3;stroke-dasharray:.5 7;stroke-linecap:round}
+.sym{fill:none;stroke:var(--c);stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.tint{fill:var(--c);fill-opacity:.25}
+.ground{fill:var(--c);opacity:.12}.ripple{fill:none;stroke:var(--c);stroke-width:1.5;opacity:0}
+@keyframes glow{0%,100%{opacity:.09}50%{opacity:.17}}
+@keyframes ripple{from{transform:scale(.7);opacity:.55}to{transform:scale(1.48);opacity:0}}
+.glow{animation:glow 5s ease-in-out infinite}
+.ripple{transform-origin:${CX}px ${CY}px;animation:ripple 1.15s ease-out both}
+@media (prefers-reduced-motion:reduce){.glow,.ripple{animation:none}}`.replace(/\n/g, '')
+
+// The stage's symbol, one drawing style for all.
+const SYMBOL = {
+  // An unfolded map.
+  plan: '<path class="tint" d="M61 29 71 33V53L61 49Z"/><path d="M52 32 61 29 71 33 80 30V50L71 53 61 49 52 52ZM61 29V49M71 33V53"/>',
+  // Layers, one on the other.
+  build: '<path class="tint" d="M52 37 66 29 80 37 66 45Z"/><path d="M52 43 66 51 80 43M52 49 66 57 80 49"/>',
+  // A glass with a tick in it.
+  check: '<circle stroke-width="2" cx="63" cy="38" r="11"/><path stroke-width="2" d="M71 46 80 55M58 38 62 42 68 35"/>',
+  // A question in a bubble.
+  turn: '<path d="M57 29H75Q81 29 81 35V46Q81 52 75 52H65L57 58V52Q51 52 51 46V35Q51 29 57 29Z"/><path d="M62 37C62 32 70 32 70 37C70 40 66 40 66 43M66 47V47.1"/>',
+  done: '<circle cx="66" cy="41" r="15"/><path stroke-width="2.5" d="M58 41 64 47 75 35"/>',
+  failed: '<circle cx="66" cy="41" r="15"/><path stroke-width="2.5" d="M60.5 35.5 71.5 46.5M71.5 35.5 60.5 46.5"/>',
+  // A flag at the end of the road, with no tick: it ended, unproven.
+  still: '<path class="tint" d="M58 30H77L72.5 36.5 77 43H58Z"/><path d="M58 27V56"/>',
+}
+
+// The words that are too long for the symbol's column.
+const STAGE: Record<string, string> = { 'Making your film': 'Filming', 'Reviewing the plan': 'Planning', 'Reviewing the work': 'Reviewing' }
 
 function esc(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -94,7 +96,7 @@ function esc(text: string): string {
 
 // A cautious guess at a string's width in the system font, in px: an image cannot measure
 // its text. About a tenth over the real width in SF Pro, so a sentence cut to it stays clear.
-function widthOf(text: string, size: number): number {
+export function widthOf(text: string, size: number): number {
   let em = 0
   for (const ch of text) {
     em += (ch.codePointAt(0) ?? 0) > 0x2e7f ? 1.1 : /[ijl.,:;'!| ]/.test(ch) ? 0.33 : /[ftr()[\]{}/\\"*-]/.test(ch) ? 0.44 : /[mwMW@%—…✓]/.test(ch) ? 1 : /[A-Z0-9<>=+~#$&?_]/.test(ch) ? 0.76 : 0.63
@@ -106,7 +108,9 @@ function widthOf(text: string, size: number): number {
 function fit(text: string, px: number, size: number): string {
   if (widthOf(text, size) <= px) return text
   let end = text.length
-  while (end > 0 && widthOf(`${text.slice(0, end)}…`, size) > px) end -= 1
+  // Never inside a letter that is written in several parts.
+  const isSplit = () => /^[\p{M}\p{EMod}\u200d\udc00-\udfff]/u.test(text.slice(end)) || text[end - 1] === '\u200d'
+  while (end > 0 && (widthOf(`${text.slice(0, end)}…`, size) > px || isSplit())) end -= 1
   // Back to the last whole word, unless one long word is most of the line.
   const space = text.lastIndexOf(' ', end - 1)
   if (text[end] !== ' ' && space > end * 0.6) end = space
@@ -114,133 +118,70 @@ function fit(text: string, px: number, size: number): string {
   return cut === '' ? '' : `${cut}…`
 }
 
-// The card: each right-hand group is one end-anchored text, and a sentence at its left is
-// cut to the room that group leaves, so the two never touch.
+// Words that a person or an agent wrote, cut to their room; those written from the right start at its right edge.
+function words(cls: string, text: string, x: number, y: number, end: number, size: number): string {
+  const isRight = /^\P{L}*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/u.test(text)
+  const id = `room${x}`
+  return (
+    `<clipPath id="${id}"><rect x="${x - 4}" y="${y - 22}" width="${end - x + 8}" height="32"/></clipPath>` +
+    `<text${cls} x="${isRight ? end : x}" y="${y}"${isRight ? ' direction="rtl"' : ''} clip-path="url(#${id})">${esc(fit(text, end - x, size))}</text>`
+  )
+}
+
+// The room that what stands at the right takes, with a gap before it.
+const besides = (text: string) => (text === '' ? 0 : Math.ceil(widthOf(text, 14)) + 16)
+
+// The card: what stands at the right is one end-anchored text, and the words at its left
+// are cut to the room it leaves, so the two never touch.
 export function cardSvg(model: CardModel): string {
-  const { kind, now } = model
-  // One play, begun `stagger` after `at`: an old one lands on its last frame.
-  const enter = (at: number | null, stagger = 0) =>
-    `style="animation-delay:${Math.round(stagger - (at === null ? OLD_MS : Math.min(Math.max(0, now - at), OLD_MS)))}ms"`
-  // The stage's colour: every part drawn in it reads --c, which the root sets.
+  const { kind, now, steps } = model
+  // The stage's colour and symbol: every part drawn in the colour reads --c, which the root sets.
   const tone = kind === 'working' ? (model.hue ?? 'build') : kind
+  const isMoving = kind === 'working' && !model.isCalm
   const o: string[] = []
-  const defs: string[] = []
-  const steps = model.steps
 
-  o.push(`<rect class="surface" x=".5" y=".5" width="${W - 1}" height="${CARD_HEIGHT - 1}" rx="10"/>`)
+  o.push(`<rect class="card" x=".5" y=".5" width="${W - 1}" height="${CARD_HEIGHT - 1}" rx="16"/><path class="rule" d="M116 22V96"/>`)
 
-  // The status mark: a ring that fills with the steps done; a solid mark only for the three moments.
-  const cx = 25
-  const cy = 22.5
-  if (kind === 'done') {
-    o.push(`<circle class="c" cx="${cx}" cy="${cy}" r="6.5"/><path class="knock draw" ${enter(model.stageAt, 380)} pathLength="1" d="M21.8 22.8l2.2 2.2 4.2-4.8"/>`)
-  } else if (kind === 'failed') {
-    o.push(`<circle class="c" cx="${cx}" cy="${cy}" r="6.5"/><path class="knock draw" ${enter(model.stageAt, 380)} pathLength="1" d="M22.6 20.1l4.8 4.8M27.4 20.1l-4.8 4.8"/>`)
-  } else if (kind === 'turn') {
-    o.push(`<circle class="ring soft" cx="${cx}" cy="${cy}" r="5.75"/><circle class="c" cx="${cx}" cy="${cy}" r="3"/>`)
-  } else {
-    // A finished run fills the ring, proven or not; the rail says which.
-    const f = kind === 'still' ? 1 : steps.length === 0 ? 0 : steps.filter(step => step.state === 'done' || step.state === 'skipped').length / steps.length
-    const a = f * 2 * Math.PI
-    const r = 3.2
-    o.push(`<circle class="ring" cx="${cx}" cy="${cy}" r="5.75"/>`)
-    if (f >= 1) o.push(`<circle class="c" cx="${cx}" cy="${cy}" r="${r}"/>`)
-    else if (f > 0) o.push(`<path class="c" d="M${cx} ${cy}V${cy - r}A${r} ${r} 0 ${f > 0.5 ? 1 : 0} 1 ${(cx + r * Math.sin(a)).toFixed(2)} ${(cy - r * Math.cos(a)).toFixed(2)}Z"/>`)
-  }
+  // The phase comes from the wall clock, so a new image picks the glow up where the old one left it.
+  o.push(`<circle class="ground${isMoving ? ' glow' : ''}"${isMoving ? ` style="animation-delay:-${now % GLOW_MS}ms"` : ''} cx="${CX}" cy="${CY}" r="25"/>`)
+  // A step's ripple, picked up where it was too; an old one is not drawn again.
+  const age = model.stepAt === null ? RIPPLE_MS : Math.max(0, now - model.stepAt)
+  if (isMoving && age < RIPPLE_MS) o.push(`<circle class="ripple" style="animation-delay:${-age}ms" cx="${CX}" cy="${CY}" r="22"/>`)
+  o.push(`<g class="sym">${SYMBOL[tone]}</g>`)
+  o.push(`<text class="stage" x="${CX}" y="87" text-anchor="middle">${esc(fit(STAGE[model.stage] ?? model.stage, STAGE_W, 14))}</text>`)
 
-  // Headline right: the team, then the clock.
-  const working = model.team.filter(member => member.state === 'run').length
-  let team: string
-  let teamW: number
-  if (model.team.length > 0 && (kind === 'done' || model.team.length > 3)) {
-    const count = `${model.team.length} agent${model.team.length === 1 ? '' : 's'}${working > 0 ? ` · ${working} working` : ''}`
-    team = `<tspan>${esc(count)}</tspan>`
-    teamW = widthOf(count, 12.5)
-  } else {
-    team = model.team
-      .map((member, i) =>
-        member.state !== 'run'
-          ? `<tspan class="t3"${i > 0 ? ' dx="12"' : ''}>${member.state === 'stopped' ? '✗' : '✓'} ${esc(member.role)}</tspan>`
-          : `<tspan class="t1" font-size="7" dy="-1.6"${i > 0 ? ' dx="12"' : ''}>●</tspan><tspan dy="1.6" dx="5">${esc(member.role)}</tspan>`,
-      )
-      .join('')
-    // A name with its mark (the dot is 6 wide and 5 off), 12 between two.
-    teamW = model.team.reduce((sum, member, i) => sum + (i > 0 ? 12 : 0) + (member.state !== 'run' ? widthOf(`✓ ${member.role}`, 12.5) : 11 + widthOf(member.role, 12.5)), 0)
-  }
   const clock = model.clock ?? ''
-  const roomFor = () => R - 16 - teamW - (clock === '' ? 0 : 14 + widthOf(clock, 12.5)) - (TX + widthOf(model.stage, 16) + 8)
-  if (model.isCount === true && widthOf(model.doing, 16) > roomFor()) {
-    team = ''
-    teamW = 0
-  }
-  if (team !== '' || clock !== '') {
-    o.push(`<text x="${R}" y="28" text-anchor="end">${team}${clock === '' ? '' : `<tspan class="num"${team === '' ? '' : ' dx="14"'}>${esc(clock)}</tspan>`}</text>`)
-  }
+  o.push(words(' class="title"', model.title, L, 36, R - besides(clock), 19))
+  if (clock !== '') o.push(`<text class="time" x="${R}" y="35" text-anchor="end">${esc(clock)}</text>`)
 
-  // Headline left: the stage word, then what is happening now in the room that is left.
-  const doing = fit(model.doing, roomFor(), 16)
-  o.push(`<text class="h" x="${TX}" y="28"><tspan class="w6 c">${esc(model.stage)}</tspan><tspan class="fade" ${enter(model.doingAt)} dx="8">${esc(doing)}</tspan></text>`)
-
-  // The task and your test; a row with nothing to say stays empty, so the card keeps its height.
-  if (model.task !== null) o.push(`<text class="t3" x="${TX}" y="51">Task</text><text class="b" x="${VX}" y="51">${esc(fit(model.task, R - VX, 13.5))}</text>`)
-  const proof = model.proof
-  if (proof !== null) {
-    const checks = proof.checks.length > MAX_PIPS ? [] : proof.checks
-    const pipW = checks.length > 0 ? checks.length * 17 - 3 : 0
-    const proofX = R - pipW - (pipW > 0 ? 10 : 0)
-    const testEnd = proofX - 14 - widthOf(proof.word, 12.5)
-    o.push(`<text class="t3" x="${TX}" y="71">Your test</text><text class="b" x="${VX}" y="71">${esc(fit(proof.test, testEnd - VX, 13.5))}</text>`)
-    // A verdict reads at full strength, a count in progress quieter, a stale one muted.
-    const ink = proof.isStale ? 't3' : kind === 'done' || kind === 'failed' ? 't1' : proof.checks.length > 0 ? 't2' : 't3'
-    o.push(`<text class="num ${ink}" x="${proofX}" y="71" text-anchor="end">${esc(proof.word)}</text>`)
-    const lastPass = checks.lastIndexOf('pass')
-    checks.forEach((check, i) => {
-      const x = R - pipW + i * 17
-      const grow = i === lastPass || check === 'fail' ? ` grow" ${enter(proof.checkAt)}` : '"'
-      // A check that passed is filled, one that failed hollow: the colour stays on the stage.
-      if (check === 'fail') o.push(`<rect class="pip open${grow} x="${x + 0.5}" y="65.5" width="13" height="2" rx="1"/>`)
-      else o.push(`<rect class="pip track" x="${x}" y="65" width="14" height="3" rx="1.5"/>` + (check === 'pass' ? `<rect class="pip fill${grow} x="${x}" y="65" width="14" height="3" rx="1.5"/>` : ''))
-    })
+  // The short line: its sign, its words, another agent's work, and the count at the right.
+  const count = model.count ?? ''
+  const end = R - besides(count)
+  if (model.mark === 'dot') o.push(`<circle class="c" cx="${L + 4}" cy="59" r="3"/>`)
+  if (model.mark === 'clock') o.push(`<g class="sym" style="stroke-width:1.5"><circle cx="${L + 7}" cy="59" r="6.5"/><path d="M147 55V59L150 61"/></g>`)
+  const x = L + (model.mark === 'dot' ? 16 : model.mark === 'clock' ? 23 : 0)
+  o.push(`<text x="${x}" y="64">${esc(fit(model.line, end - x, 15))}</text>`)
+  if (model.also != null) {
+    const rule = Math.round(x + widthOf(model.line, 15)) + 5
+    o.push(`<path class="rule" stroke-width="1.5" d="M${rule} 52V66"/>${words('', model.also, rule + 17, 64, end, 15)}`)
   }
+  if (count !== '') o.push(`<text class="count" x="${R}" y="64" text-anchor="end">${esc(count)}</text>`)
 
-  // The rail: one segment per step; the current one carries the only loop on the card.
-  const segW = steps.length === 0 ? 0 : (R - L - 4 * (steps.length - 1)) / steps.length
-  const lastDone = steps.map(step => step.state).lastIndexOf('done')
+  // The road map: one bar per step, the current one in the stage's colour.
+  const barW = (R - L - 6 * (steps.length - 1)) / steps.length
   steps.forEach((step, i) => {
-    const x = L + i * (segW + 4)
+    const at = L + i * (barW + 6)
     const isCurrent = step.state === 'current' || step.state === 'failed'
-    // A skipped step is dimmer than one still ahead, over faint dots.
-    o.push(`<text class="${isCurrent ? 't1 w6' : step.state === 'done' ? 't2' : step.state === 'skipped' ? 't3 dim' : 't3'}" x="${x}" y="93">${esc(step.label)}</text>`)
-    if (step.state === 'skipped') {
-      o.push(`<line class="skip" x1="${x + 2}" x2="${x + segW - 2}" y1="101.5" y2="101.5"/>`)
-      return
-    }
-    // Reached but not passed: a hollow segment, so it never reads as done.
-    if (step.state === 'open') {
-      o.push(`<rect class="open" x="${x + 0.5}" y="100.5" width="${segW - 1}" height="2" rx="1"/>`)
-      return
-    }
-    const bar = (cls: string, extra = '') => `<rect class="${cls}" ${extra}x="${x}" y="100" width="${segW}" height="3" rx="1.5"/>`
-    o.push(bar(isCurrent && kind === 'working' ? 'live' : 'track'))
-    if (step.state === 'done') o.push(i === lastDone ? bar('fill grow', `${enter(model.stepAt)} `) : bar('fill'))
-    else if (isCurrent && kind !== 'working') o.push(bar('c grow', `${enter(model.stageAt, kind === 'done' ? 80 : 0)} `))
-    else if (isCurrent) {
-      defs.push(
-        `<clipPath id="cur"><rect x="${x}" y="100" width="${segW}" height="3" rx="1.5"/></clipPath>` +
-          `<linearGradient id="sh"><stop class="sh" offset="0" stop-opacity="0"/><stop class="sh" offset=".6" stop-opacity=".95"/><stop class="sh" offset="1" stop-opacity="0"/></linearGradient>`,
-      )
-      // The phase comes from the wall clock, so a new image picks the light up where the old one left it.
-      o.push(
-        `<g clip-path="url(#cur)"><rect class="sheen" style="animation-delay:-${now % LOOP_MS}ms" x="${x - 72}" y="100" width="72" height="3" fill="url(#sh)"/></g>` +
-          // Reduced motion: the current step half filled, still.
-          `<rect class="c half" x="${x}" y="100" width="${segW / 2}" height="3" rx="1.5"/>`,
-      )
-    }
+    o.push(`<text class="road${isCurrent ? ' now' : step.state === 'done' ? '' : ' next'}" x="${at}" y="93">${esc(step.label)}</text>`)
+    // Skipped: faint dots. Reached but not passed: a hollow bar, so it never reads as done.
+    if (step.state === 'skipped') o.push(`<line class="skip" x1="${at + 2}" x2="${at + barW - 2}" y1="102.5" y2="102.5"/>`)
+    else if (step.state === 'open') o.push(`<rect class="open" x="${at + 0.5}" y="101.5" width="${barW - 1}" height="2" rx="1"/>`)
+    else o.push(`<rect class="${isCurrent ? 'c' : step.state === 'done' ? 'past' : 'bar'}" x="${at}" y="101" width="${barW}" height="3" rx="1.5"/>`)
   })
 
-  const label = [model.stage, model.doing, proof?.word ?? ''].filter(part => part !== '').join('. ')
+  const label = [model.stage, model.title, model.line, model.also ?? '', count, clock].filter(part => part !== '').join('. ')
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${CARD_HEIGHT}" viewBox="0 0 ${W} ${CARD_HEIGHT}" role="img" aria-label="${esc(label)}" style="--c:var(--${tone})">` +
-    `<style>${CSS}</style><defs>${defs.join('')}</defs>${o.join('')}</svg>`
+    `<style>${CSS}</style>${o.join('')}</svg>`
   )
 }

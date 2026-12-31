@@ -4,7 +4,7 @@ import type { ModelCompleteResult, On } from 'claude-code'
 
 import { outsideRun } from './boss-text'
 import { terminalRun } from './boss-text'
-import { cardSvg, type CardModel } from './card'
+import { cardSvg, widthOf, type CardModel } from './card'
 import { shipsOf } from './guard'
 import { NUDGE, offersShip, OPEN_NUDGE, SIDE_BY_SIDE_SHAPE } from './learn'
 
@@ -117,7 +117,26 @@ const drawing = (svg: string | undefined) => (svg ?? '').slice((svg ?? '').index
 // The card's one colour, as its root names it, and the parts drawn in it.
 const tone = (svg: string | undefined) => /<svg [^>]*style="--c:var\(--(\w+)\)"/.exec(svg ?? '')?.[1]
 const coloured = (svg: string | undefined) =>
-  [...new Set([...drawing(svg).matchAll(/<(\w+) class="([^"]*)"[^>]*>([^<]*)/g)].filter(m => /\b(c|ring|live|sh)\b/.test(m[2] ?? '')).map(m => `${m[1]}.${m[2]}${m[3] === '' ? '' : `:${m[3]}`}`))].sort()
+  [...new Set([...drawing(svg).matchAll(/<(\w+) class="([^"]*)"[^>]*>([^<]*)/g)].filter(m => /\b(c|sym|stage|count|ground|ripple)\b/.test(m[2] ?? '')).map(m => `${m[1]}.${m[2]}${m[3] === '' ? '' : `:${m[3]}`}`))].sort()
+// The road map: each step's word and how its bar is drawn (`c`: in the stage's colour).
+const road = (svg: string | undefined) => {
+  const bars = [...drawing(svg).matchAll(/<(?:line|rect) class="(skip|open|c|past|bar)" x1?="([\d.]+)"/g)].map(m => (m[1] === 'skip' ? 'skipped' : m[1]))
+  return [...drawing(svg).matchAll(/<text class="road[^>]*>([^<]*)</g)].map((m, k) => `${m[1]} ${bars[k]}`)
+}
+// What a card at rest draws in its colour.
+const still = (word: string) => ['circle.ground', 'g.sym', 'rect.c', `text.stage:${word}`]
+// Every text on the card with the room it takes, by the card's own cautious widths.
+function texts(svg: string) {
+  const SIZE: Record<string, number> = { title: 19, stage: 14, count: 14, time: 14, road: 12.5 }
+  return [...drawing(svg).matchAll(/<text([^>]*)>([^<]*)</g)].map(([, tags = '', raw = '']) => {
+    const text = raw.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    const cls = (/class="(\w+)/.exec(tags)?.[1] ?? 'line') as string
+    const x = Number(/ x="([\d.]+)"/.exec(tags)?.[1])
+    const width = widthOf(text, SIZE[cls] ?? 15)
+    const from = tags.includes('middle') ? x - width / 2 : tags.includes('"end"') || tags.includes('rtl') ? x - width : x
+    return { cls, text, from, to: from + width, y: Number(/ y="([\d.]+)"/.exec(tags)?.[1]) }
+  })
+}
 
 async function band($: Engine, surface: 'terminal' | 'desktop' | 'vscode' = 'terminal') {
   const ui = await $.ui.mount({ ...BAND, surface })
@@ -132,13 +151,13 @@ test('the band shows only while boss works', async ($, on) => {
   expect(await card($)).toBeNull()
 
   await spawn($, 'boss:builder', 'Fix the parser')
-  expect((await band($)).slice(0, 4)).toEqual([' BOSS ', 'Building', '0:00', '⠋ Builder sonnet'])
+  expect((await band($)).slice(0, 4)).toEqual([' BOSS ', '⠋', 'Building', '0:00'])
   for (const surface of ['desktop', 'vscode'] as const) {
     const drawn = await card($, surface)
     expect(drawn?.alt).toBe('Boss: Building. 1 builder working. Task: Fix the parser. Now: Getting started. Steps: Plan skipped, Build now, Check next, Done next')
-    // One loop: the light on the current step.
+    // One loop: the symbol's glow.
     expect(drawn?.source.match(/infinite/g)?.length).toBe(1)
-    expect(drawn?.source.match(/class="sheen"/g)?.length).toBe(1)
+    expect(drawn?.source.match(/class="ground glow"/g)?.length).toBe(1)
   }
 
   await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't', agentId: 'Fix the parser-id', reason: 'answer' })
@@ -163,7 +182,7 @@ test('the proof board turns green only when the inspector proves it', async ($, 
   on('prompt.submit', (_, e) => ({ text: e.text }))
   const progress = async () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-    const bar = await ui.find({ text: /inspector passed/ })
+    const bar = await ui.find({ text: /checks passed/ })
     await ui.unmount()
     return bar?.text
   }
@@ -173,16 +192,18 @@ test('the proof board turns green only when the inspector proves it', async ($, 
   expect(lines).toContain('open /signin, type the test user, land on the dashboard')
   expect(lines).toContain('not proven yet')
   expect(lines.join(' ')).not.toContain('npm test')
-  expect(await progress()).toContain('inspector passed 0 of 2')
+  // No count before someone tries it: nothing passed yet reads as a failure.
+  expect(await progress()).toBeUndefined()
 
   await $.turn.complete(done('STATUS: DONE\nCONTRACT: both pass now', b))
   expect(await band($, 'terminal')).toContain('built, being proven')
-  expect(await progress()).toContain('inspector passed 0 of 2')
+  expect(await progress()).toBeUndefined()
 
   const i = await spawn($, 'boss:inspector', 'Check login', 'sonnet', 'ASK: add a login page')
   await $.turn.complete(done('FIRST HUMAN TEST: open /signin and log in', i))
   await $.turn.start({ text: 'phase 2', turnId: 'p2', agentId: i })
-  expect(await band($)).toEqual(expect.arrayContaining(['Testing', '✓ Builder sonnet', '⠋ Inspector sonnet']))
+  expect(await band($)).toEqual(expect.arrayContaining(['⠋', 'Testing']))
+  expect((await card($))?.alt).toContain('1 inspector working, 1 builder done')
   await $.turn.complete(
     done(
       'FIRST HUMAN TEST: open /signin and log in\nVERDICT: PASS\nCHECKS:\n- FIRST HUMAN TEST: PASS — setup `x`; `y` → ok\n- login route: PASS — setup `a`; `b` → 200\n- signin page: PASS — setup `a`; `c` → 200',
@@ -190,10 +211,10 @@ test('the proof board turns green only when the inspector proves it', async ($, 
     ),
   )
   lines = await band($)
-  expect((await card($))?.alt).toContain('inspector passed 2 of 2')
-  expect(lines).toContain('inspector says it passed')
+  expect((await card($))?.alt).toContain('2 of 2 checks passed')
+  expect(lines).toContain('it passed')
   expect(lines).toContain('Done')
-  expect(await progress()).toContain('inspector passed 2 of 2')
+  expect(await progress()).toContain('2 of 2 checks passed')
 
   await $.prompt.submit({ text: 'thanks, next thing', wait: false, origin: { kind: 'composer' } })
   expect(await band($)).toEqual([])
@@ -204,7 +225,7 @@ test('a builder that says done is not a pass', async ($, on) => {
   const b = await spawn($, 'boss:builder', 'Add login', 'haiku', BRIEF)
   await $.turn.complete(done('STATUS: BLOCKED\nOPEN: no db', b))
   const lines = await band($, 'terminal')
-  expect(lines).toContain('builder stuck')
+  expect(lines).toContain('got stuck')
   expect(lines).not.toContain('passed')
 })
 
@@ -214,14 +235,14 @@ test('a builder bounced back that then finishes, and an unchecked verdict, end g
   on('prompt.submit', (_, e) => ({ text: e.text }))
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
   await $.turn.complete(done('STATUS: NEEDS_CONTEXT\nOPEN: which db', b))
-  expect(await band($, 'terminal')).toContain('builder stuck')
+  expect(await band($, 'terminal')).toContain('got stuck')
   expect(tone((await card($))?.source)).toBe('failed')
   // Boss answers it, and the same builder finishes.
   await $.turn.start({ text: 'the db is postgres', turnId: 'w1', agentId: b })
   await $.turn.complete(done('STATUS: DONE', b))
   let lines = await band($, 'terminal')
   expect(lines).toContain('built, being proven')
-  expect(lines).not.toContain('builder stuck')
+  expect(lines).not.toContain('got stuck')
   const i = await spawn($, 'boss:inspector', 'Check login', 'sonnet', 'ASK: x')
   await $.turn.complete(done('VERDICT: NOT CHECKED\nCHECKS:\n- login route: NOT CHECKED — no logs', i))
   const svg = (await card($))?.source ?? ''
@@ -249,17 +270,17 @@ test('a parallel builder finishing does not hide another one stuck', async ($, o
   const y = await spawn($, 'boss:builder', 'Task Y', 'sonnet', BRIEF)
   await $.turn.complete(done('STATUS: BLOCKED\nOPEN: no db', x))
   await $.turn.complete(done('STATUS: DONE', y))
-  expect(await band($, 'terminal')).toContain('builder stuck')
+  expect(await band($, 'terminal')).toContain('got stuck')
   expect(tone((await card($))?.source)).toBe('failed')
   // Waking the other builder does not clear X's block; X finishing does.
   await $.turn.start({ text: 'one more thing', turnId: 'wy', agentId: y })
   await $.turn.complete(done('STATUS: DONE', y))
-  expect(await band($, 'terminal')).toContain('builder stuck')
+  expect(await band($, 'terminal')).toContain('got stuck')
   await $.turn.start({ text: 'the db is postgres', turnId: 'wx', agentId: x })
   await $.turn.complete(done('STATUS: DONE', x))
   const lines = await band($, 'terminal')
   expect(lines).toContain('built, being proven')
-  expect(lines).not.toContain('builder stuck')
+  expect(lines).not.toContain('got stuck')
 })
 
 test('a replacement builder bounced back that then finishes is not stuck', async ($, on) => {
@@ -274,7 +295,7 @@ test('a replacement builder bounced back that then finishes is not stuck', async
   await $.turn.complete(done('STATUS: DONE', z))
   const lines = await band($, 'terminal')
   expect(lines).toContain('built, being proven')
-  expect(lines).not.toContain('builder stuck')
+  expect(lines).not.toContain('got stuck')
 })
 
 // Boss's bounce: SendMessage to a finished agent resumes it under the same id, with no brief.
@@ -298,14 +319,14 @@ test('a bounce resumes a stuck builder with no REPO line, and it is working agai
   on('prompt.submit', (_, e) => ({ text: e.text }))
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
   await $.turn.complete(done('STATUS: NEEDS_CONTEXT\nOPEN: which db', b))
-  expect(await band($, 'terminal')).toContain('builder stuck')
+  expect(await band($, 'terminal')).toContain('got stuck')
   const ran = await resume($, 'boss:builder', 'Add login', 'The db is postgres.')
   expect((ran as { deny?: string }).deny).toBeUndefined()
   await $.turn.start({ text: 'The db is postgres.', turnId: 'r1', agentId: b })
   await $.turn.complete(done('STATUS: DONE', b))
   const lines = await band($, 'terminal')
   expect(lines).toContain('built, being proven')
-  expect(lines).not.toContain('builder stuck')
+  expect(lines).not.toContain('got stuck')
 })
 
 test('a bounce to one parallel builder does not hide another one stuck', async ($, on) => {
@@ -318,12 +339,12 @@ test('a bounce to one parallel builder does not hide another one stuck', async (
   await $.turn.complete(done('STATUS: DONE', y))
   await resume($, 'boss:builder', 'Task Y', 'Also rename the helper.')
   await $.turn.complete(done('STATUS: DONE', y))
-  expect(await band($, 'terminal')).toContain('builder stuck')
+  expect(await band($, 'terminal')).toContain('got stuck')
   await resume($, 'boss:builder', 'Task X', 'The db is postgres.')
   await $.turn.complete(done('STATUS: DONE', x))
   const lines = await band($, 'terminal')
   expect(lines).toContain('built, being proven')
-  expect(lines).not.toContain('builder stuck')
+  expect(lines).not.toContain('got stuck')
 })
 
 // A session in /x/DC Supervisor, a home folder, and a disk the REPO checks read (folders end in '/').
@@ -539,9 +560,10 @@ test('a Codex job started through a variable shows until it is harvested', async
   const bash = (command: string) => $.tool.call({ tool: 'Bash', command })
 
   await bash('C=/x/codex-companion.mjs; node $C task --model gpt-6.2-astra --cwd /s "design" --background')
-  expect(await band($)).toEqual(expect.arrayContaining(['Reviewing the plan', '⠋ Codex gpt-6.2-astra']))
+  expect(await band($)).toContain('Reviewing the plan')
+  expect(codex((await card($))?.alt, 'working')).toBe(1)
   await bash('node $C status task-abc-1 --cwd /s --json')
-  expect(await band($)).toContain('⠋ Codex gpt-6.2-astra')
+  expect(codex((await card($))?.alt, 'working')).toBe(1)
   await bash('node $C result task-abc-1 --cwd /s > out.md')
   expect(await band($)).toEqual([])
 })
@@ -565,7 +587,7 @@ test('quoting the Codex line is not a Codex job, and a forgotten job leaves afte
   await bash('grep -n background hooks/register.test.tsx')
   expect(await band($)).toEqual([])
   await bash('node $C task --cwd /s "design" --background')
-  expect(await band($)).toContain('⠋ Codex codex')
+  expect(codex((await card($))?.alt, 'working')).toBe(1)
   await clock.advance(45 * 60_000)
   expect(await band($)).toEqual([])
 })
@@ -585,9 +607,8 @@ test('a proven run ends green and at rest, with its count, team and time', async
   await $.tool.call({ tool: 'Bash', command: 'ls', agentId: b })
   await $.tool.call({ tool: 'Bash', command: 'ls', agentId: b })
   let svg = (await card($))?.source ?? ''
-  expect(svg).toContain('class="sheen"')
-  expect(svg.match(/class="pip track"/g)?.length).toBe(2)
-  expect(svg).toContain('>inspector passed 0 of 2<')
+  expect(svg).toContain('class="ground glow"')
+  expect(svg).not.toContain('checks passed')
   expect(svg).not.toContain('npm test')
 
   await clock.advance(90_000)
@@ -600,17 +621,16 @@ test('a proven run ends green and at rest, with its count, team and time', async
   svg = drawn?.source ?? ''
   expect(drawn?.alt).toContain('Boss: Done. 2:00 · 2 agents')
   expect(svg).toContain('>Done<')
-  expect(svg).toContain('>Inspector says it passed<')
-  expect(svg).toMatch(/<text class="num t1"[^>]*>inspector passed 2 of 2</)
-  expect(svg).toContain('>2 agents<')
-  expect(svg).toContain('>2m<')
-  // Green, on the mark, the stage word and the last step. Nothing loops.
+  expect(svg).toContain('>Add login<')
+  expect(svg).toContain('>It passed your test<')
+  expect(svg).toContain('>2 min<')
+  // Green, on the symbol, the stage word and the last step. Nothing moves.
   expect(tone(svg)).toBe('done')
-  expect(coloured(svg)).toEqual(['circle.c', 'rect.c grow', 'tspan.w6 c:Done'])
-  expect(svg).not.toContain('class="sheen"')
+  expect(coloured(svg)).toEqual(still('Done'))
+  expect(svg).not.toContain('class="ground glow"')
   expect(toasts).toEqual(['Boss: inspector says it passed (2/2)'])
   const lines = await band($)
-  expect(lines).toEqual(expect.arrayContaining(['Done', 'inspector says it passed']))
+  expect(lines).toEqual(expect.arrayContaining(['Done', 'it passed']))
 })
 
 test('a failed run names the check that failed, in red', async ($, on) => {
@@ -623,13 +643,9 @@ test('a failed run names the check that failed, in red', async ($, on) => {
   const drawn = await card($)
   expect(drawn?.source).toContain('>Failed<')
   expect(drawn?.source).toContain('>“login route” did not pass<')
-  expect(drawn?.source).toMatch(/<text class="num t1"[^>]*>Check 1 of 2 failed</)
   expect(tone(drawn?.source)).toBe('failed')
-  expect(coloured(drawn?.source)).toEqual(['circle.c', 'rect.c grow', 'tspan.w6 c:Failed'])
-  // The check that failed is hollow, the one that passed is filled: no colour on either.
-  expect(drawn?.source).toMatch(/<rect class="pip open grow" style="[^"]*" x="631.5" y="65.5" width="13" height="2" rx="1"\/>/)
-  expect(drawn?.source).toMatch(/<rect class="pip fill grow" style="[^"]*" x="648" y="65" width="14" height="3" rx="1.5"\/>/)
-  expect(drawn?.source).not.toContain('class="sheen"')
+  expect(coloured(drawn?.source)).toEqual(still('Failed'))
+  expect(drawn?.source).not.toContain('class="ground glow"')
   expect(drawn?.alt).toContain('Boss: Failed')
 })
 
@@ -650,13 +666,13 @@ test('local and outside model runs show on the card, and only real runs count', 
   expect(outsideRun(`curl -s localhost:11434/api/generate -d '{"model": "qwen3:8b", "prompt": "hi"}'`)).toEqual({ lane: 'local', model: 'qwen3:8b' })
 
   mock.clock(on)
-  const seen: string[][] = []
+  const seen: string[] = []
   on('tool.call', async (_, e) => {
-    if (e.tool === 'Bash' && e.command.includes('ollama run') && !e.command.includes('&')) seen.push(await band($))
+    if (e.tool === 'Bash' && e.command.includes('ollama run') && !e.command.includes('&')) seen.push((await card($))?.alt ?? '')
     return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: e.tool === 'Bash' && e.command.endsWith('&') ? 'bk42' : undefined } }
   })
   await $.tool.call({ tool: 'Bash', command: 'ollama run qwen3:8b < brief.md' })
-  expect(seen[0]).toEqual(expect.arrayContaining(['Reviewing the plan', '⠋ Local model qwen3:8b']))
+  expect(seen[0]).toMatch(/Reviewing the plan.*1 local model working/)
   expect(await band($)).toEqual([])
 
   await $.tool.call({ tool: 'Bash', command: 'ollama run qwen3:8b < brief.md > out.txt 2>&1 &' })
@@ -673,7 +689,12 @@ CONTRACT (all currently fail — files don't exist):
 - \`python3 tempconv.py 100C\` prints exactly \`212.0F\`, exit 0
 - \`python3 tempconv.py 32F\` prints exactly \`0.0C\`, exit 0
 VERIFY: the commands above.`)
-  expect((await card($))?.source.match(/class="pip track"/g)?.length).toBe(2)
+  // Its checks are counted from the first that passed.
+  const i = await spawn($, 'boss:inspector', 'Try the CLI', 'haiku')
+  expect((await card($))?.alt).not.toMatch(/passed \d/)
+  expect((await card($))?.source).not.toMatch(/0 of|checks passed/)
+  await $.turn.complete(done('VERDICT: NOT CHECKED\nCHECKS:\n- `python3 tempconv.py 100C` prints exactly `212.0F`, exit 0: PASS — setup `x`; `y` → 212.0F', i))
+  expect((await card($))?.alt).toMatch(/1 of [12] checks passed/)
 })
 
 test('a local model just before the builder stays in the same run', async ($, on) => {
@@ -700,7 +721,7 @@ test('your limit and the context stay off the card; the terminal band keeps them
   const svg = (await card($))?.source ?? ''
   for (const part of ['limit', '42%', '61%', 'resets']) expect(svg).not.toContain(part)
   // One clock, at the right of the headline.
-  expect(svg).toContain('>&lt;1m<')
+  expect(svg).toContain('>&lt;1 min<')
   expect(await band($)).toContain('5-hour limit 42% used · context 61% used')
 })
 
@@ -726,7 +747,7 @@ test('your day is counted across runs; the terminal band shows it, the card does
   const days = [...store.entries()]
   expect(days).toHaveLength(1)
   expect(days[0]?.[1]).toMatchObject({ runs: 1, proven: 1 })
-  expect(await band($)).toContain('Today 1 run · 1 inspector pass')
+  expect(await band($)).toContain('Today 1 run · 1 passed')
   expect((await card($))?.source).not.toContain('Today')
 })
 
@@ -800,7 +821,7 @@ test('an agent-finished notice does not clear the board', async ($, on) => {
   const alt = (await card($))?.alt ?? ''
   expect(alt).toContain('1 builder done')
   expect(alt).toContain('1 inspector working')
-  expect(alt).toContain('inspector passed 0 of 2')
+  expect(alt).toContain('land on the dashboard, proving')
 })
 
 test('one card follows light and dark, and there is no theme to pick', async ($, on) => {
@@ -833,9 +854,9 @@ test('an unchanged card keeps its picture, so its animations are not restarted',
   on('agent.spawn', (_, e) => ({ model: 'claude-haiku', agentId: `${e.description}-id` }))
   await spawn($, 'boss:builder', 'Build', 'haiku')
   const first = (await card($))?.source
-  // The first minute reads "<1m": escaped, or the picture breaks and VS Code shows only its alt.
-  expect(first).toContain('&lt;1m')
-  expect(first).not.toContain('><1m<')
+  // The first minute reads "<1 min": escaped, or the picture breaks and VS Code shows only its alt.
+  expect(first).toContain('&lt;1 min')
+  expect(first).not.toContain('><1 min<')
   await clock.advance(3000)
   expect((await card($))?.source).toBe(first)
   await clock.advance(60_000)
@@ -916,44 +937,42 @@ test('each stage carries its one colour, and the rest of the card does not', asy
     return [tone(svg), coloured(svg)]
   }
   const say = () => $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } })
-  // While the team works, the stage picks the colour; the mark, the stage word and the current step carry it.
-  const working = (word: string, pie: boolean) => [...(pie ? ['circle.ring', 'path.c'] : ['circle.ring']), 'rect.c half', 'rect.live', 'stop.sh', `tspan.w6 c:${word}`]
+  // While the team works, the stage picks the colour; the symbol, the stage word and the current step carry it.
+  const working = (word: string) => ['circle.ground glow', 'g.sym', 'rect.c', `text.stage:${word}`]
   const a = await spawn($, 'boss:fable-advisor', 'Review plan', 'haiku')
-  expect(await look()).toEqual(['plan', working('Reviewing the plan', false)])
+  expect(await look()).toEqual(['plan', working('Planning')])
   await $.turn.complete(done('ok', a))
   const r = await spawn($, 'boss:errand', 'Look up', 'haiku')
-  expect(await look()).toEqual(['plan', working('Researching', false)])
+  expect(await look()).toEqual(['plan', working('Researching')])
   await $.turn.complete(done('ANSWER: a', r))
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
-  expect(await look()).toEqual(['build', working('Building', true)])
+  expect(await look()).toEqual(['build', working('Building')])
   await $.turn.complete(done('STATUS: DONE', b))
   const i = await spawn($, 'boss:inspector', 'Check login', 'sonnet', 'ASK: x')
-  expect(await look()).toEqual(['check', working('Testing', true)])
-  // Finished but not checked: grey, on the mark, the word and the Done step only.
+  expect(await look()).toEqual(['check', working('Testing')])
+  // Finished but not checked: grey, on the symbol, the word and the Done step only.
   await $.turn.complete(done('VERDICT: NOT CHECKED\nCHECKS:\n- login route: NOT CHECKED — no logs', i))
-  expect(await look()).toEqual(['still', ['circle.c', 'circle.ring', 'rect.c grow', 'tspan.w6 c:Done']])
+  expect(await look()).toEqual(['still', still('Done')])
   await say()
   const b2 = await spawn($, 'boss:builder', 'Add login 2', 'sonnet', BRIEF)
   await $.turn.complete(done('STATUS: DONE', b2))
   const i2 = await spawn($, 'boss:inspector', 'Check login 2', 'sonnet', 'ASK: x')
   await $.turn.complete(done(PASSED, i2))
-  expect(await look()).toEqual(['done', ['circle.c', 'rect.c grow', 'tspan.w6 c:Done']])
+  expect(await look()).toEqual(['done', still('Done')])
   await $.turn.complete(done(ASKING))
-  expect(await look()).toEqual(['turn', ['circle.c', 'circle.ring soft', 'rect.c grow', 'tspan.w6 c:Your turn']])
+  expect(await look()).toEqual(['turn', still('Your turn')])
   await say()
   const b3 = await spawn($, 'boss:builder', 'Add login 3', 'sonnet', BRIEF)
   await $.turn.complete(done('STATUS: DONE', b3))
   const i3 = await spawn($, 'boss:inspector', 'Check login 3', 'sonnet', 'ASK: x')
   await $.turn.complete(done(FAILED, i3))
-  expect(await look()).toEqual(['failed', ['circle.c', 'rect.c grow', 'tspan.w6 c:Failed']])
+  expect(await look()).toEqual(['failed', still('Failed')])
 
   // The tones: calm, close in lightness, a dark and a light value each.
   const svg = (await card($))?.source ?? ''
-  expect(svg).toContain('--plan:#a895f7;--build:#6eaaf5;--check:#48c2c8;--turn:#f5a623;--done:#3ecf8e;--failed:#ff6166;--still:#a8a8a8')
-  expect(svg).toContain('--plan:#6a50d3;--build:#1d68c9;--check:#0b7a85;--turn:#a86500;--done:#17813f;--failed:#d4222b;--still:#5c5c5c')
-  // Only four rules draw in the colour, and no part of the drawing names a colour of its own.
-  for (const rule of ['.c{fill:var(--c)}', '.ring{fill:none;stroke:var(--c);', '.live{fill:var(--c);', '.sh{stop-color:var(--c)}']) expect(svg).toContain(rule)
-  expect(svg.match(/var\(--c\)/g)?.length).toBe(4)
+  expect(svg).toContain('--plan:#b8a5fb;--build:#82baff;--check:#65d5ca;--turn:#e9bc76;--done:#69d9a0;--failed:#f2938f;--still:#b4b4ba')
+  expect(svg).toContain('--plan:#6446c4;--build:#185fc0;--check:#08736b;--turn:#895608;--done:#137448;--failed:#b3363a;--still:#62626b')
+  // No part of the drawing names a colour of its own.
   expect(svg.match(/var\(--(plan|build|check|turn|done|failed|still)\)/g)?.length).toBe(1)
   expect(drawing(svg)).not.toMatch(/(fill|stroke|stop-color)="#|style="[^"]*(fill|stroke|color)/)
 })
@@ -961,47 +980,30 @@ test('each stage carries its one colour, and the rest of the card does not', asy
 test('the card moves only while the team works', async ($, on) => {
   engine(on)
   const shots = (await states($, on)).vscode ?? {}
-  expect(shots.working?.source).toContain('class="sheen"')
-  for (const name of ['turn', 'done', 'failed']) expect(shots[name]?.source).not.toContain('class="sheen"')
+  expect(shots.working?.source).toContain('class="ground glow"')
+  for (const name of ['turn', 'done', 'failed']) expect(shots[name]?.source).not.toContain('class="ground glow"')
   expect(shots.working?.source).toContain('>Building<')
   expect(shots.turn?.source).toContain('>Your turn<')
   expect(shots.done?.source).toContain('>Done<')
   expect(shots.failed?.source).toContain('>Failed<')
 })
 
-test('the card draws the task, your test, the team and the four steps', async ($, on) => {
+test('the card says the stage, the work, one short line, the time and the four steps, and nothing more', async ($, on) => {
   engine(on)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
   await $.turn.complete(done('STATUS: DONE', b))
   await spawn($, 'boss:inspector', 'Check login', 'sonnet', 'ASK: x')
   const svg = (await card($))?.source ?? ''
-  expect(svg).toContain('>Testing<')
-  expect(svg).toContain('>Inspector trying your test<')
-  expect(svg).toContain('>Task<')
-  expect(svg).toContain('>add a login page<')
-  expect(svg).toContain('>Your test<')
-  expect(svg).not.toContain('>Test<')
-  // The wider count leaves less room: the sentence is cut at a whole word (the alt keeps it whole).
-  expect(svg).toContain('>open /signin, type the test user, land on the…<')
-  expect(svg).toContain('>inspector passed 0 of 2<')
-  // Who finished, who works, and one clock.
-  expect(svg).toContain('>✓ Builder<')
-  expect(svg).toMatch(/<tspan class="t1" font-size="7"[^>]*>●<\/tspan><tspan[^>]*>Inspector</)
-  expect(svg).toContain('>&lt;1m<')
-  // Plan was skipped (dimmed, never struck through, a dotted rail), Build is done, Check is now and carries the light, Done is next.
-  expect(svg).toMatch(/<text class="t3 dim" x="18" y="93">Plan</)
-  expect(svg).not.toContain('line-through')
-  expect(svg).toMatch(/<line class="skip" x1="20" x2="174" y1="101.5" y2="101.5"\/>/)
-  expect(svg).not.toMatch(/<rect class="[^"]*" [^>]*x="18" y="100"/)
-  expect(svg).toMatch(/<text class="t2" x="180" y="93">Build</)
-  expect(svg).toMatch(/<text class="t1 w6" x="342" y="93">Check</)
-  expect(svg).toMatch(/<text class="t3" x="504" y="93">Done</)
-  expect(svg).toMatch(/<clipPath id="cur"><rect x="342" y="100" width="158" height="3"/)
-  expect(svg).toMatch(/<rect class="sheen"[^>]* x="270" y="100" width="72"/)
+  // The work keeps its builder's name while the inspector tries it; no agent, no task or test row, and no count of nothing.
+  expect(texts(svg).map(text => text.text)).toEqual(['Testing', 'Add login', '<1 min', 'Trying it the way you would', 'Plan', 'Build', 'Check', 'Done'])
+  // Plan was skipped (faint dots, never struck through), Build is done, Check is now, Done is next.
+  expect(road(svg)).toEqual(['Plan skipped', 'Build past', 'Check c', 'Done bar'])
+  expect(svg).not.toMatch(/line-through|text-decoration/)
+  expect([...drawing(svg).matchAll(/<text class="(road[^"]*)"/g)].map(m => m[1])).toEqual(['road next', 'road', 'road now', 'road next'])
 })
 
-test('a rebuild after a failed test moves one light, on Build', async ($, on) => {
+test('a rebuild after a failed test goes back to Build, under the same large words', async ($, on) => {
   engine(on)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
@@ -1010,73 +1012,118 @@ test('a rebuild after a failed test moves one light, on Build', async ($, on) =>
   await $.turn.complete(done(FAILED, i))
   // The failed card marks Check in red, with Done still ahead.
   let svg = (await card($))?.source ?? ''
-  expect(svg).toMatch(/<text class="t1 w6" x="342" y="93">Check</)
   expect(tone(svg)).toBe('failed')
-  expect(svg).toMatch(/<rect class="c grow" style="[^"]*" x="342" y="100" width="158"/)
-  expect(svg).toMatch(/<text class="t3" x="504" y="93">Done</)
+  expect(road(svg)).toEqual(['Plan skipped', 'Build past', 'Check c', 'Done bar'])
   // A builder with no new contract goes back to work on it: one loop, no second current step.
   await spawn($, 'boss:builder', 'Fix login', 'sonnet')
   svg = (await card($))?.source ?? ''
   expect(tone(svg)).toBe('build')
-  expect(svg.match(/class="sheen"/g)?.length).toBe(1)
-  expect(svg.match(/id="cur"/g)?.length).toBe(1)
-  expect(svg).toMatch(/<rect class="sheen"[^>]* x="108" y="100" width="72"/)
-  expect(svg).toMatch(/<text class="t1 w6" x="180" y="93">Build</)
+  expect(svg.match(/class="ground glow"/g)?.length).toBe(1)
+  expect(road(svg)[1]).toBe('Build c')
+  expect(svg.match(/<text class="road now"/g)?.length).toBe(1)
 })
 
-test('a long task or test is cut at a word and ends in an ellipsis, clear of the words at its right', () => {
-  const TASK = 'Create greet.py with a function greet(name) that returns "Hello, <name>!", plus a small unittest file that checks two names and the empty name'
-  const TEST = 'In /tmp/boss-try, run python3 -B -c "from greet import greet; print(greet(\'Ana\'))" and see Hello, Ana! printed on one line'
-  const NOW = 'Asking you to run a command and waiting for the answer before the team goes on with the next step · Builder'
-  const svg = cardSvg({
-    kind: 'working',
-    hue: 'build',
-    stage: 'Building',
-    doing: NOW,
-    doingAt: null,
-    clock: '1h 12m',
-    task: TASK,
-    team: [{ role: 'Plan critic', state: 'done' }, { role: 'Builder', state: 'run' }, { role: 'Inspector', state: 'run' }],
-    proof: { test: TEST, word: 'Check 3 of 4 failed', isStale: false, checks: ['pass', 'pass', 'fail', 'pending'], checkAt: null },
-    steps: [{ label: 'Plan', state: 'done' }, { label: 'Build', state: 'current' }, { label: 'Check', state: 'next' }, { label: 'Done', state: 'next' }],
-    stepAt: null,
-    stageAt: null,
-    now: 0,
-  })
-  // No fade: nothing on the card is masked.
-  expect(svg).not.toContain('mask')
-  expect(svg).not.toContain('linearGradient id="z')
-  const unesc = (text: string) => text.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-  const drawn = (pattern: RegExp) => unesc(pattern.exec(svg)?.[1] ?? '')
-  const cases: [string, string, number, number][] = [
-    // What is drawn, the whole sentence, and the fewest and most characters that may fit its space.
-    [drawn(/<text class="b" x="104" y="51">([^<]*)</), TASK, 55, 90],
-    [drawn(/<text class="b" x="104" y="71">([^<]*)</), TEST, 30, 62],
-    [drawn(/<tspan class="fade"[^>]*>([^<]*)</), NOW, 15, 45],
-  ]
-  for (const [shown, whole, least, most] of cases) {
-    expect(shown.endsWith('…'), shown).toBe(true)
-    const kept = shown.slice(0, -1)
-    // A cut between words: what is kept is whole words of the sentence, with no loose comma or space.
-    expect(whole.startsWith(kept), shown).toBe(true)
-    expect(whole[kept.length] === ' ' || /^[,.;:]? /.test(whole.slice(kept.length, kept.length + 2)), shown).toBe(true)
-    expect(/[\s,.;:-]$/.test(kept), shown).toBe(false)
-    expect(kept.length, shown).toBeGreaterThanOrEqual(least)
-    expect(kept.length, shown).toBeLessThanOrEqual(most)
+// A working card with one step made; `more` changes what a test looks at.
+const drawnWith = (more: Partial<CardModel> = {}): CardModel => ({
+  kind: 'working',
+  hue: 'build',
+  stage: 'Building',
+  title: 'Add a login page',
+  line: 'New step just now',
+  mark: 'dot',
+  clock: '4 min',
+  steps: [{ label: 'Plan', state: 'skipped' }, { label: 'Build', state: 'current' }, { label: 'Check', state: 'next' }, { label: 'Done', state: 'next' }],
+  stepAt: null,
+  isCalm: false,
+  now: 0,
+  ...more,
+})
+const LONG_NAME = 'Move every customer from the old booking table to the new one without losing the notes, the photos or the unpaid bills'
+const ARABIC = 'إصلاح صفحة تسجيل الدخول على الهاتف'
+
+test('a long name is cut at a word and ends in an ellipsis, and one that fits is whole', () => {
+  const [title = ''] = texts(cardSvg(drawnWith({ title: LONG_NAME, clock: '2 h 15 min' }))).filter(text => text.cls === 'title').map(text => text.text)
+  expect(title).toBe('Move every customer from the old…')
+  expect(cardSvg(drawnWith())).toContain('>Add a login page<')
+  // A letter written in several parts is kept or left out whole.
+  const family = '👩‍👩‍👧'
+  for (const px of [1, 2, 3, 4, 5, 6]) {
+    const cut = texts(cardSvg(drawnWith({ title: `${'x'.repeat(28 + px)}${family.repeat(9)}` }))).find(text => text.cls === 'title')?.text ?? ''
+    expect(cut.replace(/^x+/, '').replaceAll(family, '')).toBe('…')
   }
-  // The test row has less room than the task row: the proof words and pips sit at its right.
-  expect((cases[1]?.[0] ?? '').length).toBeLessThan((cases[0]?.[0] ?? '').length)
-  // A sentence that fits is drawn whole.
-  const whole = cardSvg({ kind: 'working', hue: 'build', stage: 'Building', doing: 'Getting started', doingAt: null, clock: '4m', task: 'Add a login page', team: [], proof: null, steps: [], stepAt: null, stageAt: null, now: 0 })
-  expect(whole).toContain('>Add a login page<')
-  expect(whole).toContain('>Getting started<')
+})
+
+test('no text on the card runs into another, over the rule or out of the card', () => {
+  const lines: Partial<CardModel>[] = [
+    {},
+    { line: '5 agents', mark: null, also: LONG_NAME },
+    { line: '12 agents', mark: null, also: ARABIC },
+    { line: 'Film · Picture 1254 of 1656 · about 12 h 57 min left', mark: null },
+    { line: 'Same step running for 2 h 15 min', mark: 'clock' },
+    { line: 'Trying it the way you would', mark: null, count: '10 of 12 checks passed' },
+    { line: '3 agents', mark: null, also: LONG_NAME, count: '10 of 12 checks passed' },
+    { line: `“${'W'.repeat(35)}…” did not pass`, mark: null },
+  ]
+  // The stage has a column of its own, so the stages take turns.
+  const stages = ['Making your film', 'Reviewing the work', 'Reviewing the plan', 'Researching', 'Not finished', 'Your turn', 'Failed']
+  let n = 0
+  for (const title of ['Add a login page', LONG_NAME, LONG_NAME.toUpperCase(), 'x'.repeat(140), ARABIC, `${ARABIC} `.repeat(4)]) {
+    for (const clock of [null, '<1 min', '12 h 45 min']) {
+      for (const line of lines) {
+        const all = texts(cardSvg(drawnWith({ title, stage: stages[n++ % stages.length], clock, ...line })))
+        for (const text of all) {
+          // The symbol's column ends at the rule, the words' room at the card's edge.
+          const [from, to] = text.cls === 'stage' ? [14, 114] : [140, 656.01]
+          expect([text.text, text.from >= from, text.to <= to]).toEqual([text.text, true, true])
+          for (const other of all) if (other !== text && Math.abs(other.y - text.y) < 12) expect([text.text, other.text, text.to <= other.from - 8 || other.to <= text.from - 8]).toEqual([text.text, other.text, true])
+        }
+      }
+    }
+  }
+})
+
+test('a long stage has a short word under its symbol, and the label says it whole', () => {
+  for (const [stage, word] of [['Making your film', 'Filming'], ['Reviewing the work', 'Reviewing'], ['Reviewing the plan', 'Planning'], ['Researching', 'Researching']] as const) {
+    const svg = cardSvg(drawnWith({ stage }))
+    expect(texts(svg).find(text => text.cls === 'stage')?.text).toBe(word)
+    expect(svg).toContain(`aria-label="${stage}. `)
+  }
+})
+
+test('an Arabic name starts at the right edge of its room, beside the time and beside the rule', () => {
+  const svg = cardSvg(drawnWith({ title: ARABIC, clock: null, line: '2 agents', mark: null, also: ARABIC }))
+  expect(svg).toMatch(new RegExp(`<text class="title" x="656" y="36" direction="rtl"[^>]*>${ARABIC}<`))
+  expect(svg).toMatch(new RegExp(`<text x="656" y="64" direction="rtl"[^>]*>${ARABIC}<`))
+  expect(cardSvg(drawnWith({ title: 'Fix the word مرحبا' }))).not.toContain('direction="rtl"')
+})
+
+test('every word on the card is easy to read, on dark and on light', () => {
+  const light = (hex: string) => {
+    const [r = 0, g = 0, b = 0] = [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const contrast = (a: string, b: string) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05)
+  expect(contrast('#000000', '#ffffff')).toBeGreaterThan(20.99)
+  const css = /<style>(.*)<\/style>/.exec(cardSvg(drawnWith()))?.[1] ?? ''
+  const [dark = '', white = ''] = [...css.matchAll(/svg\{([^}]*)\}/g)].map(m => m[1])
+  for (const [surface, vars] of [['#1e1e1e', dark], ['#ffffff', white]] as const) {
+    const colour = Object.fromEntries([...vars.matchAll(/--([a-z]+):(#[0-9a-f]{6})/g)].map(m => [m[1], m[2] ?? '']))
+    // The card's own ground, and the surface around it.
+    for (const ground of [colour.bg ?? '', surface]) {
+      for (const name of ['ink', 'muted', 'faint', 'plan', 'build', 'check', 'turn', 'done', 'failed', 'still']) {
+        expect([surface, name, contrast(colour[name] ?? '#000000', ground) >= 4.5]).toEqual([surface, name, true])
+      }
+    }
+  }
+  // No text is drawn weaker than its colour, and each reads one of those colours.
+  for (const [, rule = '', body = ''] of css.matchAll(/\.(title|stage|count|time|road|now|next)\{([^}]*)\}/g)) expect([rule, /opacity/.test(body)]).toEqual([rule, false])
+  expect([...css.matchAll(/(?:^|\})(?:text|\.(?:title|stage|count|time|road|now|next))\{[^}]*fill:var\(--(\w+)\)/g)].map(m => m[1]).sort()).toEqual(['c', 'c', 'faint', 'ink', 'ink', 'muted'])
 })
 
 test('a run that was not checked does not look proven, and neither does a stale proof', async ($, on) => {
   engine(on)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
-  const filled = (svg: string, x: number) => new RegExp(`<rect class="(fill|c)[^"]*" [^>]*x="${x}" y="100"`).test(svg)
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
   await $.tool.call({ tool: 'Edit', file_path: '/repo/src/login.ts', old_string: 'a', new_string: 'b', agentId: b })
   await $.turn.complete(done('STATUS: DONE', b))
@@ -1086,18 +1133,11 @@ test('a run that was not checked does not look proven, and neither does a stale 
   let svg = drawn?.source ?? ''
   expect(drawn?.alt).toContain('Your test: open /signin, type the test user, land on the dashboard, not checked')
   expect(svg).toContain('>Finished, not checked<')
-  // Only the words: muted, with no pip beside them.
-  expect(svg).toMatch(/<text class="num t3" x="662" y="71" text-anchor="end">not checked</)
-  expect(svg).not.toContain('class="pip')
+  expect(svg).not.toContain('checks passed')
   // Build was done; Check is hollow, not passed; Done is reached, in grey like the header. Nothing is green.
-  expect(filled(svg, 180)).toBe(true)
-  expect(filled(svg, 342)).toBe(false)
-  expect(filled(svg, 504)).toBe(true)
-  expect(svg).toMatch(/<rect class="open" x="342.5" y="100.5" width="157" height="2" rx="1"\/>/)
-  expect(svg).toMatch(/<text class="t3" x="342" y="93">Check</)
-  expect(svg).toMatch(/<text class="t1 w6" x="504" y="93">Done</)
+  expect(road(svg)).toEqual(['Plan skipped', 'Build past', 'Check open', 'Done c'])
   expect(tone(svg)).toBe('still')
-  expect(svg).not.toContain('class="sheen"')
+  expect(svg).not.toContain('class="ground glow"')
 
   // A proven run, then a proven file changes: the same care.
   await $.prompt.submit({ text: 'go on', wait: false, origin: { kind: 'composer' } })
@@ -1107,157 +1147,100 @@ test('a run that was not checked does not look proven, and neither does a stale 
   const second = await spawn($, 'boss:inspector', 'Check login again', 'sonnet', 'ASK: x')
   await $.turn.complete(done(PASSED, second))
   svg = (await card($))?.source ?? ''
-  expect(filled(svg, 342)).toBe(true)
-  expect(filled(svg, 504)).toBe(true)
-  expect(svg.match(/class="pip track"/g)?.length).toBe(2)
+  expect(road(svg)).toEqual(['Plan skipped', 'Build past', 'Check past', 'Done c'])
   await $.tool.call({ tool: 'Write', file_path: '/repo/src/login.ts', content: 'x' })
   drawn = await card($)
   svg = drawn?.source ?? ''
-  expect(svg).toMatch(/<text class="num t3" x="662" y="71" text-anchor="end">Re-check needed</)
-  expect(svg).not.toContain('class="pip')
-  expect(filled(svg, 180)).toBe(true)
-  expect(filled(svg, 342)).toBe(false)
-  expect(filled(svg, 504)).toBe(true)
-  expect(svg).toMatch(/<rect class="open" x="342.5" y="100.5" width="157" height="2" rx="1"\/>/)
+  expect(svg).toContain('>Finished: a checked file changed since<')
+  expect(road(svg)).toEqual(['Plan skipped', 'Build past', 'Check open', 'Done c'])
   expect(tone(svg)).toBe('still')
 })
 
-test('a skipped step is dimmed, never struck through', () => {
-  const svg = cardSvg({
-    kind: 'working',
-    hue: 'build',
-    stage: 'Building',
-    doing: 'Getting started',
-    doingAt: null,
-    clock: '<1m',
-    task: 'Add a login page',
-    team: [{ role: 'Builder', state: 'run' }],
-    proof: null,
-    steps: [{ label: 'Plan', state: 'skipped' }, { label: 'Build', state: 'current' }, { label: 'Check', state: 'next' }, { label: 'Done', state: 'next' }],
-    stepAt: null,
-    stageAt: null,
-    now: 0,
-  })
-  expect(svg).not.toContain('line-through')
-  expect(svg).not.toContain('text-decoration')
-  expect(svg).toMatch(/<text class="t3 dim" x="18" y="93">Plan</)
-  // Dimmer than a step still ahead, which keeps the plain muted tone.
-  expect(svg).toMatch(/<text class="t3" x="342" y="93">Check</)
-  expect(svg).toContain('.dim{fill-opacity:.55}')
-  // Its rail: faint dots, no bar.
-  expect(svg).toMatch(/<line class="skip" x1="20" x2="174" y1="101.5" y2="101.5"\/>/)
-  expect(svg).not.toMatch(/<rect class="[^"]*" [^>]*x="18" y="100"/)
-})
-
-test('more than three agents fold into a count', async ($, on) => {
-  engine(on)
-  for (const name of ['A', 'B', 'C']) await spawn($, 'boss:errand', `Look up ${name}`)
-  await $.turn.complete(done('ANSWER: a', 'Look up A-id'))
-  await spawn($, 'boss:builder', 'Build', 'haiku')
-  const svg = (await card($))?.source ?? ''
-  expect(svg).toContain('>4 agents · 3 working<')
-  expect(svg).not.toContain('✓')
-})
-
-test('the light keeps its place across redraws, and what is new arrives once', async ($, on) => {
+test('five agents are a number, the first one keeps the large words, and the others take turns beside it', async ($, on) => {
   const clock = mock.clock(on)
   on('agent.spawn', (_, e) => ({ model: 'claude-haiku', agentId: `${e.description}-id` }))
-  on('tool.call', () => ({ result: {} }))
-  on('turn.complete', (_, e) => ({ text: e.answer }))
-  const sheen = (svg?: string) => /<rect class="sheen" style="animation-delay:(-?\d+)ms"/.exec(svg ?? '')?.[1]
-  const fade = (svg?: string) => /<tspan class="fade" style="animation-delay:(-?\d+)ms"/.exec(svg ?? '')?.[1]
-  const grow = (svg?: string) => /<rect class="fill grow" style="animation-delay:(-?\d+)ms"/.exec(svg ?? '')?.[1]
-  await clock.set(940_000)
-  const c = await spawn($, 'boss:fable-advisor', 'Review plan', 'haiku')
-  await $.turn.complete(done('ok', c))
-  // 1,000,000 ms on the wall clock is 1600 ms into the 2400 ms loop.
-  await clock.set(1_000_000)
+  await spawn($, 'boss:builder', 'Add login', 'haiku')
+  for (const name of ['A', 'B', 'C', 'D']) await spawn($, 'boss:errand', `Look up ${name}`)
+  const seen: string[] = []
+  for (let n = 0; n < 4; n += 1) {
+    const svg = (await card($))?.source ?? ''
+    const [, title, , line, also = ''] = texts(svg).map(text => text.text)
+    expect([title, line]).toEqual(['Add login', '5 agents'])
+    seen.push(also)
+    // The same words until the ten seconds are over.
+    await clock.advance(9000)
+    expect(texts((await card($))?.source ?? '')[4]?.text).toBe(also)
+    await clock.advance(1000)
+  }
+  expect(seen.sort()).toEqual(['Look up A', 'Look up B', 'Look up C', 'Look up D'])
+})
+
+const ripple = (svg?: string) => /<circle class="ripple" style="animation-delay:(-?\d+)ms"/.exec(svg ?? '')?.[1]
+const glow = (svg?: string) => /<circle class="ground glow" style="animation-delay:(-?\d+)ms"/.exec(svg ?? '')?.[1]
+test('the glow keeps its place across redraws, and a real step draws one ripple, once', async ($, on) => {
+  const { clock } = session(on)
+  // 1,003,000 ms on the wall clock is 3000 ms into the 5000 ms loop.
+  await clock.set(1_003_000)
   const b = await spawn($, 'boss:builder', 'Add login', 'haiku', BRIEF)
   let svg = (await card($))?.source
-  expect(sheen(svg)).toBe('-1600')
-  // The step that just finished (Plan) fills from now.
-  expect(grow(svg)).toBe('0')
-
-  // A new phrase fades in from the moment it changed; the loop is 3000 ms further on.
+  expect([glow(svg), ripple(svg)]).toEqual(['-3000', undefined])
   await clock.advance(3000)
-  await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts', agentId: b })
+  await readOne($, b)
   svg = (await card($))?.source
-  expect(svg).toContain('>Reading the code<')
-  expect(sheen(svg)).toBe('-2200')
-  expect(fade(svg)).toBe('0')
-  expect(grow(svg)).toBe('-3000')
-
-  // A minute on, the clock redraws the card: nothing old plays again.
+  expect([glow(svg), ripple(svg)]).toEqual(['-1000', '0'])
+  expect(svg?.match(/class="ripple"/g)?.length).toBe(1)
+  // Redrawn for another reason: half way, the ripple goes on from there; later it is not drawn again.
+  await clock.advance(500)
+  await spawn($, 'boss:errand', 'Find the prices', 'haiku')
+  svg = (await card($))?.source
+  expect([glow(svg), ripple(svg)]).toEqual(['-1500', '-500'])
   await clock.advance(61_000)
   svg = (await card($))?.source
-  expect(svg).toContain('>2m<')
-  expect(sheen(svg)).toBe('-800')
-  expect(fade(svg)).toBe('-61000')
-  expect(grow(svg)).toBe('-64000')
+  expect([glow(svg), ripple(svg)]).toEqual(['-2500', undefined])
+  // The next real step has its own.
+  await readOne($, b)
+  expect(ripple((await card($))?.source)).toBe('0')
 })
 
-test('what a verdict brings arrives once, timed from the verdict', () => {
-  const at = 5_000_000
-  const proven = (now: number): CardModel => ({
-    kind: 'done',
-    hue: null,
-    stage: 'Done',
-    doing: 'Inspector says it passed',
-    doingAt: at,
-    clock: '6m',
-    task: 'Add a greet(name) function',
-    team: [{ role: 'Builder', state: 'done' }, { role: 'Inspector', state: 'done' }],
-    proof: { test: 'open the app, type a name, see the greeting', word: '4 of 4 proven', isStale: false, checks: ['pass', 'pass', 'pass', 'pass'], checkAt: at },
-    steps: [{ label: 'Plan', state: 'done' }, { label: 'Build', state: 'done' }, { label: 'Check', state: 'done' }, { label: 'Done', state: 'current' }],
-    stepAt: at,
-    stageAt: at,
-    now,
-  })
-  const delays = (svg: string) => ({
-    phrase: /<tspan class="fade" style="animation-delay:(-?\d+)ms"/.exec(svg)?.[1],
-    pip: /<rect class="pip fill grow" style="animation-delay:(-?\d+)ms"/.exec(svg)?.[1],
-    step: /<rect class="fill grow" style="animation-delay:(-?\d+)ms"/.exec(svg)?.[1],
-    last: /<rect class="c grow" style="animation-delay:(-?\d+)ms"/.exec(svg)?.[1],
-    tick: /<path class="knock draw" style="animation-delay:(-?\d+)ms"/.exec(svg)?.[1],
-  })
-  // As it happens: the last step fills green 80 ms in, the tick draws 380 ms in.
-  expect(delays(cardSvg(proven(at)))).toEqual({ phrase: '0', pip: '0', step: '0', last: '80', tick: '380' })
-  // Redrawn five seconds later, each is five seconds further along: already at rest.
-  expect(delays(cardSvg(proven(at + 5000)))).toEqual({ phrase: '-5000', pip: '-5000', step: '-5000', last: '-4920', tick: '-4620' })
-  // Long after, the delays stop growing.
-  expect(delays(cardSvg(proven(at + 3_600_000)))).toEqual({ phrase: '-100000', pip: '-100000', step: '-100000', last: '-99920', tick: '-99620' })
-  // Only the newest pip and the newest steps arrive; a finished card has no loop.
-  const svg = cardSvg(proven(at))
-  expect(svg.match(/class="pip fill grow"/g)?.length).toBe(1)
-  expect(svg.match(/class="fill grow"/g)?.length).toBe(1)
-  expect(svg.match(/class="c grow"/g)?.length).toBe(1)
-  expect(svg).not.toContain('class="sheen"')
+test('a step made while the card was hidden ripples only while it is new', async ($, on) => {
+  const { clock } = session(on)
+  const b = await spawn($, 'boss:builder', 'Add login', 'haiku', BRIEF)
+  await readOne($, b)
+  await clock.advance(60_000)
+  expect(ripple((await card($))?.source)).toBeUndefined()
 })
 
-test('reduced motion stops everything and shows the current step half filled', async ($, on) => {
-  engine(on)
-  await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
-  const svg = (await card($))?.source ?? ''
-  expect(svg).toContain('@media (prefers-reduced-motion:reduce){.sheen,.fade,.grow,.draw{animation:none}.sheen{display:none}.half{display:inline}}')
-  // Every animated element carries one of those four classes.
-  const animated = [...svg.matchAll(/@keyframes (\w+)/g)].map(m => m[1])
-  expect(animated).toEqual(['sweep', 'fade', 'grow', 'draw'])
-  expect(svg.match(/animation:/g)?.length).toBe(5)
-  expect(svg).toMatch(/<rect class="c half" x="180" y="100" width="79" height="3"/)
+test('nothing moves on a card that rests, and a step then draws no ripple', () => {
+  for (const more of [{ isCalm: true }, { kind: 'turn' }, { kind: 'done' }, { kind: 'failed' }, { kind: 'still' }] as Partial<CardModel>[]) {
+    const svg = cardSvg(drawnWith({ ...more, stepAt: 0 }))
+    expect([more, /glow|ripple|animation/.test(drawing(svg))]).toEqual([more, false])
+  }
+  expect(drawing(cardSvg(drawnWith({ stepAt: 0 })))).toMatch(/ground glow.*class="ripple"/)
+})
+
+test('reduced motion stops everything and leaves a whole card', () => {
+  const svg = cardSvg(drawnWith({ stepAt: 0 }))
+  expect(svg).toContain('@media (prefers-reduced-motion:reduce){.glow,.ripple{animation:none}}')
+  // Those two are all that moves; at rest the ground is there and the ripple is not.
+  expect([...svg.matchAll(/@keyframes (\w+)/g)].map(m => m[1])).toEqual(['glow', 'ripple'])
+  expect(svg.match(/animation:/g)?.length).toBe(3)
+  expect(svg.match(/infinite/g)?.length).toBe(1)
+  expect(svg).toContain('.ground{fill:var(--c);opacity:.12}')
+  expect(svg).toMatch(/\.ripple\{[^}]*opacity:0\}/)
+  expect(texts(svg).map(text => text.text)).toEqual(['Building', 'Add a login page', '4 min', 'New step just now', 'Plan', 'Build', 'Check', 'Done'])
 })
 
 test('every word on the card is escaped', async ($, on) => {
   engine(on)
-  await spawn($, 'boss:builder', 'Add greet', 'sonnet', `GOAL: Add a greet(name) function that returns "Hello, <name>!" & logs it
+  await spawn($, 'boss:builder', 'Say "Hello, <name>!" & log it', 'sonnet', `GOAL: Add a greet(name) function that returns "Hello, <name>!" & logs it
 CONTRACT:
-FIRST HUMAN TEST: type <b>Ann</b> & see "Hello, Ann!"
 - greeting shows the name`)
+  await spawn($, 'boss:errand', 'Look up <b>Ann</b>', 'haiku')
   const drawn = await card($)
-  const svg = drawn?.source ?? ''
-  expect(svg).toContain('>Add a greet(name) function that returns &quot;Hello, &lt;name&gt;!&quot; &amp; logs it<')
-  expect(svg).toContain('>type &lt;b&gt;Ann&lt;/b&gt; &amp; see &quot;Hello, Ann!&quot;<')
-  expect(svg).not.toContain('<name>')
-  expect(svg).not.toContain('<b>')
+  expect(drawn?.source).toContain('>Say &quot;Hello, &lt;name&gt;!&quot; &amp; log it<')
+  expect(drawn?.source).toContain('>Look up &lt;b&gt;Ann&lt;/b&gt;<')
+  expect(drawn?.source).not.toMatch(/<name>|<b>/)
+  expect(cardSvg(drawnWith({ stage: '<i>', line: '<i>', count: '<i>', clock: '<i>', steps: [{ label: '<i>', state: 'current' }] }))).not.toContain('<i>')
   expect(drawn?.alt).toContain('Task: Add a greet(name) function that returns "Hello, <name>!" & logs it')
 })
 
@@ -1310,7 +1293,8 @@ test('the card names the task from the brief', async ($, on) => {
   engine(on)
   await spawn($, 'boss:builder', 'Add login', 'sonnet', `GOAL: Add login with email and password\n${BRIEF.split('\n').slice(1).join('\n')}`)
   const [svg, alt, text] = await everywhere($)
-  expect(svg).toContain('Add login with email and password')
+  // The card has its builder's shorter name for it.
+  expect(svg).toContain('>Add login<')
   expect(alt).toContain('Add login with email and password')
   expect(text).toContain('Add login with email and password')
 })
@@ -1322,14 +1306,15 @@ test('right now says what the team does, never which files', async ($, on) => {
   const b = await spawn($, 'boss:builder', 'Add login', 'haiku', BRIEF)
   await $.tool.call({ tool: 'Read', file_path: '/repo/src/secret-plan.ts', agentId: b })
   let [svg, alt, text] = await everywhere($)
-  expect(alt).toContain('Reading the code')
-  expect(text).toContain('Reading the code')
+  for (const shown of [svg, alt, text]) expect(shown).toContain('Add login')
   await clock.advance(2000)
   for (const file of ['login-form.tsx', 'auth-store.ts', 'session-db.ts', 'auth-store.ts'])
     await $.tool.call({ tool: 'Edit', file_path: `/repo/src/${file}`, old_string: 'a', new_string: 'b', agentId: b })
   ;[svg, alt, text] = await everywhere($)
+  // The kind of step is not for the picture.
+  expect(svg).not.toContain('Editing')
+  for (const shown of [alt, text]) expect(shown).toContain('Editing 3 files')
   for (const shown of [svg, alt, text]) {
-    expect(shown).toContain('Editing 3 files')
     for (const name of ['secret-plan', 'login-form', 'auth-store', 'session-db', '/repo']) expect(shown).not.toContain(name)
   }
 })
@@ -1353,7 +1338,9 @@ test('an inspector at work is trying your test', async ($, on) => {
   const b = await spawn($, 'boss:builder', 'Add login', 'haiku', BRIEF)
   await $.turn.complete(done('STATUS: DONE', b))
   await spawn($, 'boss:inspector', 'Check login', 'haiku', 'ASK: x')
-  for (const shown of await everywhere($)) expect(shown).toContain('Inspector trying your test')
+  const [svg, ...others] = await everywhere($)
+  expect(svg).toContain('>Trying it the way you would<')
+  for (const shown of others) expect(shown).toContain('Trying it the way you would')
 })
 
 test('the steps follow the run from plan to done', async ($, on) => {
@@ -1398,14 +1385,14 @@ test('a new phrase holds the last one for 1.5 seconds', async ($, on) => {
   const clock = mock.clock(on)
   on('agent.spawn', (_, e) => ({ model: 'claude-haiku', agentId: `${e.description}-id` }))
   on('tool.call', () => ({ result: {} }))
-  const b = await spawn($, 'boss:builder', 'Add login', 'haiku', BRIEF)
+  const b = await spawn($, 'boss:builder', 'Bakery video', 'opus', `${BRIEF}\nFACTS: Before the first edit, read /p/skills/boss/video.md`)
   await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts', agentId: b })
-  expect((await card($))?.alt).toContain('Now: Reading the code')
+  expect((await card($))?.alt).toContain('Now: Checking how it looks')
   await clock.advance(500)
-  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b', agentId: b })
-  expect((await card($))?.alt).toContain('Now: Reading the code')
+  await $.tool.call({ tool: 'Bash', command: 'node render.mjs', agentId: b })
+  expect((await card($))?.alt).toContain('Now: Checking how it looks')
   await clock.advance(1100)
-  expect((await card($))?.alt).toContain('Now: Editing 1 file')
+  expect((await card($))?.alt).toContain('Now: Making the video')
 })
 
 test('a command with a secret never reaches the card', async ($, on) => {
@@ -1413,7 +1400,7 @@ test('a command with a secret never reaches the card', async ($, on) => {
   const b = await spawn($, 'boss:builder', 'Add login', 'haiku', BRIEF)
   await bash($, 'curl -H "Authorization: Bearer abc123" https://x.test/api', b)
   const shown = (await everywhere($)).join('\n')
-  expect(shown).toContain('Running a command')
+  expect(shown).toContain('New step just now')
   for (const part of ['abc123', 'Bearer', 'Authorization', 'x.test', 'curl']) expect(shown).not.toContain(part)
 })
 
@@ -1464,7 +1451,7 @@ test('a picker ask waits while it runs, and draws no question text', async ($, o
   const seen = during as { alt: string; source: string } | null
   expect(seen?.alt).toContain('Boss: Your turn · 2 questions')
   expect(seen?.source).toContain('>Your turn<')
-  expect(seen?.source).toContain('>2 questions are waiting for you in the picker<')
+  expect(seen?.source).toContain('>2 questions are waiting for you<')
   for (const shown of [seen?.source ?? '', seen?.alt ?? '', lines.join('\n')]) {
     expect(shown).not.toContain('Where should login live')
     expect(shown).not.toContain('Keep people signed in')
@@ -1500,7 +1487,9 @@ test('a text ask says to answer in chat', async ($, on) => {
   const drawn = await card($)
   expect(drawn?.alt).toContain('Boss: Your turn · 1 question.')
   expect(drawn?.alt).toContain('Answer in chat · waiting <1m')
-  expect(drawn?.source).toContain('>1 question is waiting for you in the chat<')
+  expect(drawn?.source).toContain('>One question is waiting for you<')
+  // No time on it: the person's turn has no clock to beat.
+  expect(texts(drawn?.source ?? '').some(text => text.cls === 'time')).toBe(false)
   expect(drawn?.source).not.toContain('Where should login live')
 })
 
@@ -1549,13 +1538,12 @@ test('a boss agent waiting on your approval makes it your turn, in plain words',
     expect(alt).toContain('Boss: Your turn')
     expect(alt).toContain('Now: Asking you to run a command · Builder')
     expect(svg).toContain('>Your turn<')
-    expect(svg).toContain('Asking you to run a command · Builder')
+    expect(svg).toContain('>Asking you to run a command<')
     expect(text).toContain('Asking you to run a command · Builder')
-    // Amber, on the mark, the stage word and the current step; the builder's dot stays plain, and nothing moves.
+    // Amber, on the symbol, the stage word and the current step, and nothing moves.
     expect(tone(svg)).toBe('turn')
-    expect(coloured(svg)).toEqual(['circle.c', 'circle.ring soft', 'rect.c grow', 'tspan.w6 c:Your turn'])
-    expect(svg).toMatch(/<tspan class="t1" font-size="7"[^>]*>●<\/tspan><tspan[^>]*>Builder</)
-    expect(svg).not.toContain('class="sheen"')
+    expect(coloured(svg)).toEqual(still('Your turn'))
+    expect(svg).not.toContain('class="ground glow"')
     for (const shown of [svg, alt, text]) for (const part of ['rm -rf', 'secret-dir']) expect(shown).not.toContain(part)
   }
   expect(toasts).toEqual([])
@@ -1566,7 +1554,7 @@ test('a boss agent waiting on your approval makes it your turn, in plain words',
   expect(alt).toContain('Boss: Building')
   expect(alt).not.toContain('Asking you')
   expect(tone(svg)).toBe('build')
-  expect(svg).toContain('class="sheen"')
+  expect(svg).toContain('class="ground glow"')
 })
 
 test('an edit to a proven file asks for a re-check, until a new run', async ($, on) => {
@@ -1586,22 +1574,21 @@ test('an edit to a proven file asks for a re-check, until a new run', async ($, 
   // A file the builder never touched leaves the proof standing.
   await edit('/repo/src/other.ts')
   let [svg, alt, text] = await everywhere($)
-  expect(svg).toMatch(/<text class="num t1"[^>]*>inspector passed 2 of 2</)
+  expect(svg).toContain('>It passed your test<')
   expect(tone(svg)).toBe('done')
   expect(alt).not.toContain('re-check')
 
   await $.tool.call({ tool: 'Write', file_path: '/repo/src/login.ts', content: 'x' })
   ;[svg, alt, text] = await everywhere($)
-  expect(svg).not.toContain('inspector passed 2 of 2')
+  expect(svg).not.toContain('passed your test')
   // Muted: never red, and no longer green.
-  expect(svg).toMatch(/<text class="num t3"[^>]*>Re-check needed</)
   expect(tone(svg)).toBe('still')
   expect(svg).toContain('>Finished: a checked file changed since<')
   expect(alt).toContain('Your test: open /signin, type the test user, land on the dashboard, re-check needed')
   // The rest of the card agrees: no "test passed" beside a stale proof.
   expect(alt).toContain('Now: Finished: a checked file changed since')
-  expect(alt).toContain('inspector passed 2 of 2 before the change')
-  expect(alt).not.toContain('Finished: inspector says your test passed')
+  expect(alt).toContain('2 of 2 checks passed before the change')
+  expect(alt).not.toContain('Finished: it passed your test')
   expect(text).toContain('Re-check needed')
   for (const shown of [svg, alt, text]) expect(shown).not.toContain('login.ts')
 
@@ -1667,7 +1654,7 @@ test('a save outside any agent to a proven file asks for a re-check, and the fil
   await $.turn.complete(done('STATUS: DONE', b))
   const i = await spawn($, 'boss:inspector', 'Check login', 'haiku', 'ASK: x')
   await $.turn.complete(done(PASSED, i))
-  expect((await card($))?.alt).toContain('inspector passed')
+  expect((await card($))?.alt).toContain('checks passed')
 
   // A later session start watches the proven file beside what others asked for.
   const started = await $.classic.SessionStart({ source: 'compact' } as never)
@@ -1779,7 +1766,7 @@ test('Show less shrinks the card to one line on every surface; Show more brings 
   expect(await card($)).toBeNull()
   for (const surface of ['vscode', 'desktop', 'terminal'] as const) {
     const shown = await line(surface)
-    expect(shown.text).toBe('● Building · Getting started · inspector passed 0 of 2 · <1m')
+    expect(shown.text).toBe('● Building · Getting started · <1m')
     // Building: a blue dot, one tone that reads on dark and on light.
     expect(shown.dot).toBe('#3f8ae6')
     expect(shown.isDotDim).toBe(false)
@@ -1791,7 +1778,7 @@ test('Show less shrinks the card to one line on every surface; Show more brings 
   // Your turn: an amber dot, and the one press that answers.
   await $.turn.complete(done(ASKING))
   const asked = await line('vscode')
-  expect(asked.text).toBe('● Your turn · 1 question in the chat · inspector passed 0 of 2 · <1m')
+  expect(asked.text).toBe('● Your turn · 1 question in the chat · <1m')
   expect(asked.dot).toBe('#bf7a00')
   expect(asked.buttons).toEqual(['Go with my picks', 'Show more', 'Hide'])
   await press('go')
@@ -1824,20 +1811,20 @@ test('the compact dot takes the stage colour: green proven, red failed, grey whe
   const i = await spawn($, 'boss:inspector', 'Check login', 'sonnet', 'ASK: x')
   // Past the 1.5 seconds a phrase is held.
   await clock.advance(2000)
-  expect(await dot()).toEqual(['● Testing · Inspector trying your test · inspector passed 0 of 2 · <1m', '#1f9aa6', false])
+  expect(await dot()).toEqual(['● Testing · Trying it the way you would · <1m', '#1f9aa6', false])
   await $.turn.complete(done(PASSED, i))
-  expect(await dot()).toEqual(['● Done · Inspector says it passed · inspector passed 2 of 2 · <1m', '#23a05a', false])
+  expect(await dot()).toEqual(['● Done · It passed your test · 2 of 2 checks passed · <1m', '#23a05a', false])
   const again = await spawn($, 'boss:builder', 'Fix login', 'sonnet', BRIEF)
   await $.turn.complete(done('STATUS: DONE', again))
   const second = await spawn($, 'boss:inspector', 'Check the fix', 'sonnet', 'ASK: x')
   await $.turn.complete(done(FAILED, second))
-  expect(await dot()).toEqual(['● Failed · “login route” did not pass · inspector passed 1 of 2 · <1m', '#e5484d', false])
+  expect(await dot()).toEqual(['● Failed · “login route” did not pass · 1 of 2 checks passed · <1m', '#e5484d', false])
   const third = await spawn($, 'boss:builder', 'Fix login again', 'sonnet', BRIEF)
   await $.turn.complete(done('STATUS: DONE', third))
   const last = await spawn($, 'boss:inspector', 'Check it again', 'sonnet', 'ASK: x')
   await $.turn.complete(done('VERDICT: NOT CHECKED\nCHECKS:\n- login route: NOT CHECKED — no logs', last))
   // Grey: no colour of its own, dimmed.
-  expect(await dot()).toEqual(['● Done · Finished, not checked · inspector passed 0 of 1 · <1m', undefined, true])
+  expect(await dot()).toEqual(['● Done · Finished, not checked · <1m', undefined, true])
 })
 
 test('context and the usage limit show quietly left of the buttons, under the card', async ($, on) => {
@@ -1939,13 +1926,13 @@ test('A2: an aborted builder is stopped and stuck, never proving or ticked, unti
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
   await $.turn.complete(aborted(b))
   let lines = await band($)
-  expect(lines).toContain('builder stuck')
+  expect(lines).toContain('got stuck')
   expect(lines).not.toContain('built, being proven')
-  expect(lines).toContain('✗ Builder sonnet')
+  expect(lines).not.toContain('⠋')
   let drawn = await card($)
   expect(drawn?.alt).toContain('1 builder stopped')
   expect(drawn?.alt).not.toContain('proving')
-  expect(drawn?.source).toContain('>✗ Builder stopped<')
+  expect(drawn?.source).toContain('>Stopped before the work was done<')
   expect(drawn?.source).not.toContain('✓')
   expect(tone(drawn?.source)).toBe('failed')
   expect(toasts).toEqual(['Boss: stopped'])
@@ -1958,7 +1945,7 @@ test('A2: an aborted builder is stopped and stuck, never proving or ticked, unti
   await $.turn.complete(done('STATUS: DONE', b))
   lines = await band($)
   expect(lines).toContain('built, being proven')
-  expect(lines).toContain('✓ Builder sonnet')
+  expect((await card($))?.alt).toContain('1 builder done')
 })
 
 test('A3: a message typed while the turn runs keeps the proven board and the task', async ($, on) => {
@@ -1970,12 +1957,12 @@ test('A3: a message typed while the turn runs keeps the proven board and the tas
   // Boss still works in this turn: reviewing, not Done, the board and task kept.
   const during = await card($)
   expect(during?.alt).toContain('Boss: Reviewing the work')
-  expect(during?.alt).toContain('inspector passed 2 of 2')
+  expect(during?.alt).toContain('2 of 2 checks passed')
   expect(during?.alt).toContain('Task: add a login page')
   await finish($, 'm1', 'Login is proven.')
   const alt = (await card($))?.alt ?? 'NO CARD'
   expect(alt).toContain('Boss: Done')
-  expect(alt).toContain('inspector passed 2 of 2')
+  expect(alt).toContain('2 of 2 checks passed')
   expect(alt).toContain('Task: add a login page')
 })
 
@@ -2042,7 +2029,7 @@ test('O10: Go keeps the proof, the task and the team', async ($, on) => {
   expect(alt).not.toContain('Your turn')
   expect(alt).toContain('Task: add a login page')
   expect(alt).toContain('1 builder done')
-  expect(alt).toContain('inspector passed 0 of 2')
+  expect(alt).toContain('Your test: open /signin')
 })
 
 test('B1: an inspector woken for its second phase counts once', async ($, on) => {
@@ -2088,7 +2075,7 @@ test('B4: after a pass, a builder with CONTRACT: none reopens the proof, and the
   expect(lines).toContain('not proven yet')
   const alt = (await card($))?.alt ?? ''
   expect(alt).toContain('Task: add a logout button')
-  expect(alt).toContain('inspector passed 0 of 2')
+  expect(alt).not.toContain('checks passed')
 })
 
 test('B3: a builder woken minutes after the pass carries on the same run, its task kept', async ($, on) => {
@@ -2351,14 +2338,15 @@ test('pin 2: NOT CHECKED from another inspector keeps the first rows; from the s
   await built($)
   await inspected($, 'A', PASSED)
   await inspected($, 'B', UNCHECKED)
-  expect((await card($))?.alt).toContain('inspector passed 1 of 2')
+  expect((await card($))?.alt).toContain('1 of 2 checks passed')
   await typed($, 'next')
   await begin($, 'm2')
   await built($, 'Add login 2')
   const a = await inspected($, 'A2', PASSED)
   await $.turn.start({ text: 'again', turnId: 'a2', agentId: a })
   await $.turn.complete(done(UNCHECKED, a))
-  expect((await card($))?.alt).toContain('inspector passed 0 of 1')
+  expect((await card($))?.alt).toContain('not checked')
+  expect((await card($))?.alt).not.toMatch(/passed \d/)
 })
 
 test('pin 4: the day counts a run once when its verdict changes', async ($, on) => {
@@ -2534,7 +2522,7 @@ test('flow 3: an aborted builder, then a retry by a new builder', async ($, on) 
   await begin($, 'm1')
   const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
   await $.turn.complete(aborted(b))
-  expect(await band($)).toContain('builder stuck')
+  expect(await band($)).toContain('got stuck')
   await built($, 'Retry login')
   expect(await band($)).toContain('built, being proven')
   await inspected($, 'Check login', PASSED)
@@ -2586,12 +2574,12 @@ test('flow 6: parallel units, A passes, B fails, boss fixes it, a fresh inspecto
   await inspected($, 'Check B', 'VERDICT: FAIL\nCHECKS:\n- logout route returns 200: FAIL — setup `a`; `b` → 404')
   let drawn = await card($)
   expect(tone(drawn?.source)).toBe('failed')
-  expect(drawn?.alt).toContain('inspector passed 2 of 3')
+  expect(drawn?.alt).toContain('2 of 3 checks passed')
   await edit($, '/repo/src/logout.ts')
   await inspected($, 'Check again', 'VERDICT: PASS\nCHECKS:\n- login route: PASS — ok\n- signin page: PASS — ok\n- logout route returns 200: PASS — ok')
   drawn = await card($)
   expect(tone(drawn?.source)).toBe('done')
-  expect(drawn?.alt).toContain('inspector passed 3 of 3')
+  expect(drawn?.alt).toContain('3 of 3 checks passed')
 })
 
 // Subtask 2: the Bash guard reads the session's scratchpad, variables, loops and every REPO line.
@@ -2771,6 +2759,10 @@ test('E3: a path built from a variable is checked as its value; ~ is never the s
   expect(await build('echo x > $HOME/.zshrc')).toContain(OUTSIDE)
   expect(await ro('echo hi > $HOME/.zshrc')).toContain('outside the scratchpad')
   expect(await ro('rm -rf $HOME/y')).toContain('outside the scratchpad')
+  expect(await ro('find $HOME/y -type f -exec ls {} + -delete')).toContain('find -delete')
+  expect(await ro(`cd ${S2} && find /repo -type f -exec rm {} +`)).toContain('outside the scratchpad')
+  expect(await ro(`find ${S2}/x -type f -exec rm {} +`)).toContain('outside the scratchpad')
+  expect(await ro('find /repo -type f -exec grep -l x {} +')).toBeUndefined()
   expect(await ro(`cd ${S2}/x && rm -rf $HOME/y`)).toContain('outside the scratchpad')
   expect(await ro(`cd ${S2}/x && echo hi > $HOME/.zshrc`)).toContain('outside the scratchpad')
   expect(await ro(`cd ${S2}/x && rm -rf ~/y`)).toContain('outside the scratchpad')
@@ -3718,7 +3710,7 @@ test('IR1: a FAIL reported as another reading stays red, offers Keep it as it is
   expect(drawn?.source).toContain('>Failed<')
   expect(tone(drawn?.source)).toBe('failed')
   // Drawn as wide as the card allows; its label carries the whole line.
-  expect(drawn?.source).toContain(`aria-label="Failed. ${OFFER}.`)
+  expect(drawn?.source).toContain(`aria-label="Failed. Add login. ${OFFER}.`)
   expect(drawn?.source).toContain(`>${OFFER}<`)
   expect(drawn?.source).not.toContain('did not pass')
   const lines = await band($)
@@ -3748,12 +3740,13 @@ test('IR2: pressing Keep it as it is turns the card grey and Done, and sends no 
   const drawn = await card($)
   expect(tone(drawn?.source)).toBe('still')
   expect(drawn?.source).toContain('>Done<')
-  expect(drawn?.source).toContain(`aria-label="Done. ${KEPT}.`)
+  expect(drawn?.source).toContain(`aria-label="Done. Add login. ${KEPT}.`)
   expect(drawn?.source).toContain(`>${KEPT}<`)
   expect(drawn?.source).not.toContain('>Failed<')
   expect(drawn?.alt).toContain('Boss: Done')
-  // The check that failed still reads as failed.
-  expect(drawn?.source).toMatch(/>Check 1 of 2 failed</)
+  // The check that failed is never drawn as passed.
+  expect(drawn?.source).not.toMatch(/checks passed|passed your test/)
+  expect(road(drawn?.source)[2]).toBe('Check open')
   const lines = await band($)
   expect(lines).toContain('Done')
   expect(lines).not.toContain('Failed')
@@ -3869,7 +3862,7 @@ test('S3: the card counts the team by role and names the task in the words the p
   expect(drawn?.alt).toContain('. 3 researchers done, 6 builders done, 1 inspector working. ')
   expect(drawn?.alt).toContain('Task: check whether we need to update the npm and NuGet packages in all six repos, including the database driver, fix every known vulnerability, bump the app versions, and open one pull request per repo in…. ')
   expect(drawn?.alt).not.toContain('Upgrade the driver')
-  expect(drawing(drawn?.source)).toContain('>check whether we need to update')
+  expect(drawing(drawn?.source)).toContain('>Repo 1 upgrade<')
   expect(drawing(drawn?.source)).not.toContain('Upgrade the driver')
   expect((await band($)).some(line => line.includes('check whether we need to update the npm and NuGet packages in all six repos, including th…'))).toBe(true)
 
@@ -3970,18 +3963,18 @@ test('K3: after a PASS no shown text says proven, fresh or stale', async ($, on)
   await inspected($, 'Check login', PASSED)
   await finish($, 'm1', 'Login works.')
   const fresh = await shown()
-  expect(fresh[0]).toContain('>Inspector says it passed<')
-  expect(fresh[1]).toContain('Your test: open /signin, type the test user, land on the dashboard, inspector says it passed. inspector passed 2 of 2')
-  expect(fresh[2]).toContain('inspector says it passed')
-  expect(fresh[2]).toContain('Today 1 run · 1 inspector pass')
-  expect(fresh[5]).toContain('Inspector says it passed · inspector passed 2 of 2')
+  expect(fresh[0]).toContain('>It passed your test<')
+  expect(fresh[1]).toContain('Your test: open /signin, type the test user, land on the dashboard, it passed. 2 of 2 checks passed')
+  expect(fresh[2]).toContain('it passed')
+  expect(fresh[2]).toContain('Today 1 run · 1 passed')
+  expect(fresh[5]).toContain('It passed your test · 2 of 2 checks passed')
   for (const text of fresh) expect(text).not.toMatch(/proven/i)
   expect(toasts).toEqual(['Boss: inspector says it passed (2/2)'])
 
   // A checked file saved since: still never "proven".
   await edit($, '/repo/src/login.ts')
   const stale = await shown()
-  expect(stale[1]).toContain('inspector passed 2 of 2 before the change')
+  expect(stale[1]).toContain('2 of 2 checks passed before the change')
   for (const text of stale) expect(text).not.toMatch(/proven/i)
 })
 
@@ -4008,7 +4001,7 @@ test('K1: a background command started after the pass keeps the card off Done un
   expect(alt).not.toContain('npm run dev')
   const svg = (await card($))?.source
   expect(svg).toContain('>Working<')
-  expect(svg).toContain('>Background command<')
+  expect(svg).toContain('>Background command running<')
   expect(svg).not.toContain('npm run dev')
   expect(tone(svg)).toBe('check')
   expect(await band($)).not.toContain('Done')
@@ -4968,7 +4961,7 @@ test('SH15: an inspector\'s NOT TRIED and OLDER lines add no check to the card',
   await begin($, 'm1')
   await built($)
   await inspected($, 'Check login', `${PASSED}\n  tried: Close, Back\nNOT TRIED: Help: opens a new tab\nOLDER: Home: signs out\nNOT CHECKED: none`)
-  expect((await card($))?.alt).toContain('inspector passed 2 of 2')
+  expect((await card($))?.alt).toContain('2 of 2 checks passed')
 })
 
 test('SH16: shipsOf reads every part of a command for a push or a pull request merge, and the folder it acts on', () => {
@@ -5091,13 +5084,13 @@ test('SH23: a ship is remembered over a reload: a reader from before it does not
 const BUILDER_FILE = (effort = '') => `---\nname: builder\ndescription: Implements one task.\n${effort}disallowedTools: Agent\n---\nCopyright line.\n\nYou are an implementer.${effort === '' ? '' : ' Deep.'}\n`
 const LIGHT_TOOLS = ['Read', 'Write', 'Edit', 'NotebookEdit', 'Glob', 'Grep', 'Bash', 'WebFetch', 'WebSearch']
 const NO_LIGHT = "a hook's subagentType 'boss:builder-light' names no agent this call can dispatch (available: boss:builder)"
-type Spawned = { subagentType: string; prompt: string; resume?: unknown }
+type Spawned = { subagentType: string; prompt: string; resume?: unknown; background?: boolean }
 async function lighter($: Engine, on: On, how: { refuses?: boolean; noRegister?: boolean; noTurn?: boolean; noLists?: boolean } = {}) {
   const spawned: Spawned[] = []
   const registered: Record<string, unknown>[] = []
   // What reaches the engine, and an engine that does not know the light type.
   const run = boss(on, undefined, e => {
-    spawned.push({ subagentType: e.subagentType, prompt: e.prompt, resume: e.resume })
+    spawned.push({ subagentType: e.subagentType, prompt: e.prompt, resume: e.resume, background: e.background })
     return how.refuses === true && e.subagentType.endsWith('-light') ? { deny: NO_LIGHT } : starts(e)
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }) as never)
@@ -5244,9 +5237,8 @@ test('LB4: a light builder needs REPO, gets the lessons, shows as a builder, owe
   expect(types()).toEqual(['boss:builder-light'])
   expect(spawned[0]?.prompt).toContain('When naming a test: use plain words')
   const drawn = [...(await band($)), (await card($))?.alt ?? '', (await card($))?.source ?? ''].join(' ')
-  expect(drawn).toContain('Builder sonnet')
   expect(drawn).toContain('1 builder working')
-  expect(drawn).toContain('inspector passed 0 of 2')
+  expect(drawn).not.toContain('checks passed')
   expect(drawn).not.toMatch(/builder-light|light builder/i)
   await $.turn.complete(done('STATUS: DONE', b))
   expect(await band($)).toContain('built, being proven')
@@ -5256,7 +5248,7 @@ test('LB4: a light builder needs REPO, gets the lessons, shows as a builder, owe
   expect(back).toContain('no inspector PASS')
   expect(back).not.toContain('the person named')
   await inspected($, 'Check login', PASSED)
-  expect(await band($)).toContain('inspector says it passed')
+  expect(await band($)).toContain('it passed')
 })
 
 test('LB5: a builder agent that is not boss\'s is never swapped, nor one a workflow or a team starts', async ($, on) => {
@@ -5271,6 +5263,49 @@ test('LB5: a builder agent that is not boss\'s is never swapped, nor one a workf
   await start('boss:builder', 'boss@synced', { workflow: { runId: 'wf_1', agentIndex: 1 } })
   await start('boss:builder', 'boss@synced', { isTeammate: true, name: 'b' })
   expect(types()).toEqual(['builder', 'builder', 'boss:builder', 'boss:builder'])
+})
+
+// `background` as Claude Code hands it on: the call's run_in_background, or its own default when that is left out.
+const startAs = ($: Engine, subagentType: string, background: boolean, more: object = {}) =>
+  $.agent.spawn({
+    tool_use_id: `t-${subagentType}`, prompt: `REPO: /repo\nASK: x\n${BRIEF}`, description: subagentType, subagentType,
+    provider: { plugin: 'boss@synced', tier: 'user' }, parentModel: 'claude-opus', background, fork: false, ...more,
+  } as never)
+
+for (const [type, started] of [['boss:filmmaker', 'boss:filmmaker'], ['boss:builder', 'boss:builder-light'], ['boss:builder-deep', 'boss:builder-deep-light'], ['boss:errand', 'boss:errand']] as const) {
+  test(`BG1: ${type} started in the foreground runs in the background`, async ($, on) => {
+    const { spawned } = await lighter($, on)
+    await startAs($, type, false)
+    await startAs($, type, true)
+    expect(spawned.map(one => [one.subagentType, one.background])).toEqual([[started, true], [started, true]])
+  })
+}
+
+test('BG2: two builders of one message, a full one, and one whose light type is refused all run in the background', async ($, on) => {
+  const { spawned } = await lighter($, on, { refuses: true })
+  await Promise.all([startAs($, 'boss:builder', false, { description: 'a' }), startAs($, 'boss:builder-deep', false, { description: 'b' })])
+  await startAs($, 'boss:builder', false, { description: 'c', prompt: 'REPO: /repo\nTOOLS: the x skill' })
+  expect(spawned.map(one => one.subagentType)).toContain('boss:builder')
+  expect(spawned.map(one => one.background)).toEqual(spawned.map(() => true))
+})
+
+test('BG3: every other agent, and a builder or look-up a helper, a workflow or another plugin starts, keeps what its call said', async ($, on) => {
+  const { spawned } = await lighter($, on)
+  for (const type of ['boss:inspector', 'boss:reader', 'boss:advisor', 'boss:advocate', 'Explore']) await startAs($, type, false)
+  for (const type of ['boss:builder', 'boss:filmmaker', 'boss:errand']) await startAs($, type, false, { parentAgentId: 'helper-1' })
+  await startAs($, 'boss:builder', false, { workflow: { runId: 'wf_1', agentIndex: 1 } })
+  await startAs($, 'builder', false, { provider: { plugin: 'other@market', tier: 'user' } })
+  expect(spawned.map(one => one.background)).toEqual(Array.from({ length: 10 }, () => false))
+})
+
+test('BG4: a builder started in the foreground still owes its inspector once its report is back', async ($, on) => {
+  await lighter($, on)
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+  await startAs($, 'boss:builder', false, { description: 'Add login' })
+  // The call answers at the start: nothing is owed yet.
+  expect((await agentBack($)).additionalContext ?? []).toEqual([])
+  await $.turn.complete({ answer: 'STATUS: DONE', durationMs: 1, isAborted: false, turnId: 'b1', agentId: 'Add login-id', reason: 'answer' })
+  expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
 })
 
 test('LB6: with no light type registered, or none this turn can start yet, the full builder is used', async ($, on) => {
@@ -7369,4 +7404,657 @@ test('CF4: outside a boss session no errand is stopped', async ($, on) => {
   await begin($, 'm1', 'check the tickets')
   await spawn($, 'boss:errand', 'Check', 'haiku', EVERY)
   expect((await card($))?.alt).toContain('1 researcher working')
+})
+
+const LONG_GOAL = 'GOAL: Measure, fairly and with paid real chats (at most 5.00 USD in all), whether the new build beats the old one on ten hidden checks per job\nFILES: bench/run.mjs\nCONTRACT:\n- `node bench/run.mjs` prints ten rows'
+const readOne = ($: Engine, agentId: string) => $.tool.call({ tool: 'Read', file_path: '/repo/src/secret-plan.ts', agentId })
+
+test('LV1: hours into a run the card says in the agent’s own words what is being done, and nothing reads as failure', async ($, on) => {
+  const { clock } = session(on)
+  const b = await spawn($, 'boss:builder', 'Fair coding test, old boss against new', 'sonnet', LONG_GOAL)
+  await readOne($, b)
+  await clock.advance((13 * 60 + 15) * 60_000)
+  for (let n = 0; n < 3; n += 1) await bash($, 'node bench/run.mjs', b)
+  const drawn = await card($)
+  expect(drawn?.source).toContain('>Fair coding test, old boss against new<')
+  for (const shown of [drawn?.source ?? '', drawn?.alt ?? '', (await band($)).join('\n')]) {
+    expect(shown).toContain('Fair coding test, old boss against new')
+    expect(shown).toContain('New step just now')
+    for (const bad of ['Running a command', '795', 'not written yet', '0 of 1', 'Reading the code', 'Measure, fairly', '/repo', 'secret-plan']) expect(shown).not.toContain(bad)
+  }
+  expect(drawn?.source).toContain('>13 h 15 min<')
+})
+
+test('LV2: a real step moves the card, silence calms it, and a long command is never called quiet', async ($, on) => {
+  let release = () => undefined as void
+  const { clock } = session(on, e =>
+    e.tool === 'Bash' && e.command === 'npm run bench' ? new Promise(resolve => (release = () => resolve({ result: { stdout: '', stderr: '', interrupted: false } }))) : { result: {} },
+  )
+  const b = await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', BRIEF)
+  await readOne($, b)
+  const first = await card($)
+  expect(first?.source).toContain('>New step just now<')
+  await clock.advance(9000)
+  // Nothing happened: the same picture, so nothing plays again.
+  expect((await card($))?.source).toBe(first?.source)
+  await readOne($, b)
+  const second = await card($)
+  // Both steps ripple, each in its own picture.
+  expect([ripple(first?.source), ripple(second?.source)]).toEqual(['0', '0'])
+  expect(second?.source).not.toBe(first?.source)
+  expect(second?.source).toContain('class="ground glow"')
+
+  await clock.advance(4 * 60_000)
+  const quiet = await card($)
+  for (const shown of [quiet?.source ?? '', quiet?.alt ?? '', (await band($)).join('\n')]) {
+    expect(shown).toContain('Quiet for 4 min')
+    expect(shown).not.toContain('just now')
+  }
+  expect(quiet?.source).not.toContain('class="ground glow"')
+  expect(ripple(quiet?.source)).toBeUndefined()
+
+  const running = $.tool.call({ tool: 'Bash', command: 'npm run bench', agentId: b })
+  await clock.advance(5 * 60_000)
+  const long = await card($)
+  for (const shown of [long?.source ?? '', long?.alt ?? '', (await band($)).join('\n')]) {
+    expect(shown).toContain('Same step running for 5 min')
+    expect(shown).not.toMatch(/quiet|stuck/i)
+  }
+  // The command is still at work, so the symbol keeps glowing.
+  expect(long?.source).toContain('class="ground glow"')
+  release()
+  await running
+  // A call that only ended is no new step.
+  expect((await card($))?.source).toContain('>Last step a moment ago<')
+})
+
+test('LV2: a command an agent left running in the background is a long step, on the card and for the toast', async ($, on) => {
+  const { clock, toasts } = session(on, background)
+  const b = await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', BRIEF)
+  await startBackground($, 'npm run bench', b)
+  await card($)
+  await clock.advance(5 * 60_000)
+  expect((await card($))?.alt).toContain('Same step running for 5 min')
+  expect(toasts).toEqual([])
+})
+
+test('LV2: a step redraws an open card at once, not at the next five seconds', async ($, on) => {
+  const { clock } = session(on)
+  const b = await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', BRIEF)
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await clock.advance(3500)
+  await readOne($, b)
+  const drawn = (await ui.findAll({})).find(el => typeof (el.props as { alt?: unknown }).alt === 'string')
+  await ui.unmount()
+  expect((drawn?.props as { alt: string }).alt).toContain('New step just now')
+})
+
+test('LV3: two agents at work are both named, each in its place, and the time is the run\u2019s', async ($, on) => {
+  const { clock } = session(on)
+  const names = ['Fair coding test, old boss against new', 'Find the prices of three hosts']
+  const first = await spawn($, 'boss:builder', names[0] ?? '', 'sonnet', LONG_GOAL)
+  await clock.advance(12 * 60_000)
+  for (const id of [first, await spawn($, 'boss:errand', names[1] ?? '', 'haiku')]) await readOne($, id)
+  for (let n = 0; n < 4; n += 1) {
+    expect(texts((await card($))?.source ?? '').map(text => text.text).slice(0, 5)).toEqual(['Building', names[0] ?? '', '12 min', '2 agents', names[1] ?? ''])
+    await clock.advance(5000)
+  }
+})
+
+test('LV4: a name that holds a path, or a secret, never reaches the card', async ($, on) => {
+  session(on)
+  const b = await spawn($, 'boss:builder', 'Fix /Users/ann/shop/login.ts', 'sonnet', 'CONTRACT: none')
+  await readOne($, b)
+  let shown = (await everywhere($)).join('\n')
+  for (const bad of ['/Users', 'login.ts']) expect(shown).not.toContain(bad)
+  await $.turn.complete(done('STATUS: DONE', b))
+  await readOne($, await spawn($, 'boss:errand', 'Try password=hunter2hunter2 now', 'haiku'))
+  shown = (await everywhere($)).join('\n')
+  expect(shown).not.toContain('hunter2')
+  expect(shown).toContain('Try password=*')
+})
+
+test('LV5: the card counts passed checks once one has passed, and never a zero', async ($, on) => {
+  session(on)
+  const b = await spawn($, 'boss:builder', 'Add login', 'sonnet', BRIEF)
+  await readOne($, b)
+  await $.turn.complete(done('STATUS: DONE', b))
+  const first = await spawn($, 'boss:inspector', 'Check login', 'sonnet', 'ASK: x')
+  await spawn($, 'boss:inspector', 'Check it on a phone', 'sonnet', 'ASK: x')
+  expect((await card($))?.source).not.toMatch(/0 of|checks passed/)
+  await $.turn.complete(done(FAILED, first))
+  const svg = (await card($))?.source
+  expect(svg).toContain('>Trying it the way you would<')
+  expect(svg).toMatch(/<text class="count"[^>]*>1 of 2 checks passed</)
+})
+
+test('LV6: a command left running long ago does not hide a silence that came after later steps', async ($, on) => {
+  const { clock, toasts } = session(on, background)
+  const b = await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', BRIEF)
+  await startBackground($, 'npm run bench', b)
+  await card($)
+  await clock.advance(60_000)
+  await readOne($, b)
+  await clock.advance(12 * 60_000)
+  const drawn = await card($)
+  expect(drawn?.alt).toContain('Quiet for 12 min')
+  expect(drawn?.source).not.toContain('class="ground glow"')
+  expect(toasts).toEqual(['Builder has been quiet for 3 min'])
+})
+
+test('LV9: a quiet agent is not said to be still doing its last step', async ($, on) => {
+  const { clock } = session(on)
+  const b = await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', BRIEF)
+  await bash($, 'npm test', b)
+  for (const shown of [(await card($))?.alt ?? '', (await band($)).join('\n')]) expect(shown).toContain('Running tests')
+  await clock.advance(13 * 60_000)
+  for (const shown of [(await card($))?.alt ?? '', (await band($)).join('\n')]) {
+    expect(shown).toContain('Quiet for 13 min')
+    expect(shown).not.toContain('Running tests')
+  }
+})
+
+test('LV10: a long step is as old as itself, whatever another agent did since', async ($, on) => {
+  const { clock } = session(on, background)
+  const b = await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', BRIEF)
+  const other = await spawn($, 'boss:errand', 'Find the prices', 'haiku')
+  await startBackground($, 'npm run bench', b)
+  await clock.advance(5 * 60_000)
+  await readOne($, other)
+  await clock.advance(2 * 60_000)
+  expect((await card($))?.alt).toContain('Same step running for 7 min')
+})
+
+test('LV11: a command left running covers a silence for ten minutes, then the silence is told', async ($, on) => {
+  const { clock, toasts } = session(on, background)
+  const b = await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', BRIEF)
+  await startBackground($, 'npm run dev', b)
+  await card($)
+  await clock.advance(9 * 60_000)
+  expect((await card($))?.alt).toContain('Same step running for 9 min')
+  expect(toasts).toEqual([])
+  await clock.advance(4 * 60_000)
+  expect((await card($))?.alt).toContain('Quiet for 13 min')
+  expect(toasts).toEqual(['Builder has been quiet for 10 min'])
+})
+
+test('LV12: a file in the project is named by its plain name', async ($, on) => {
+  session(on)
+  const b = await spawn($, 'boss:builder', 'Fix hooks/film.ts and/or the 24/7 page', 'sonnet', 'CONTRACT: none')
+  await readOne($, b)
+  const shown = (await everywhere($)).join('\n')
+  expect(shown).not.toContain('hooks/film')
+  expect(shown).toContain('Fix film and/or the 24/7 page')
+})
+
+test('LV13: a failed test reads as failed while boss still looks at it', async ($, on) => {
+  session(on)
+  await $.turn.start({ text: '/boss x', turnId: 'm1' })
+  await $.turn.complete(done('STATUS: DONE', await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', BRIEF)))
+  await $.turn.complete(done('VERDICT: FAIL\nCHECKS:\n- it opens: FAIL — setup `a`; `b` → 404', await spawn($, 'boss:inspector', 'Try it', 'sonnet', 'ASK: x\nREPO: /repo')))
+  const svg = (await card($))?.source
+  expect(svg).toContain('did not pass')
+  expect(svg).toMatch(/class="stage"[^>]*>Failed</)
+})
+
+test('LV7: a builder sent back has made no step until it makes one', async ($, on) => {
+  const { clock } = session(on)
+  const b = await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', BRIEF)
+  for (let n = 0; n < 5; n += 1) await readOne($, b)
+  await clock.advance(1000)
+  await $.turn.complete(done('STATUS: DONE', b))
+  await clock.advance(20 * 60_000)
+  await $.turn.start({ text: 'fix the second check', turnId: 'w1', agentId: b })
+  let shown = (await card($))?.source
+  expect(shown).toContain('>Getting started<')
+  expect(shown).not.toMatch(/[Ll]ast step|just now/)
+  await readOne($, b)
+  shown = (await card($))?.source
+  expect(shown).toContain('>New step just now<')
+  await clock.advance(31_000)
+  expect((await card($))?.source).toContain('>Last step a moment ago<')
+  await clock.advance(60_000)
+  expect((await card($))?.source).toContain('>Last step 1 min ago<')
+})
+
+test('LV8: a stuck builder with no test written shows no empty row and no count', async ($, on) => {
+  session(on)
+  const b = await spawn($, 'boss:builder', 'Compare the two versions', 'sonnet', LONG_GOAL)
+  await $.turn.complete(done('STATUS: BLOCKED\nOPEN: no db', b))
+  const [svg, alt, text] = await everywhere($)
+  expect(svg).toContain('>Stopped before the work was done<')
+  for (const shown of [alt, text]) expect(shown).toContain('got stuck')
+  for (const shown of [svg, alt, text]) {
+    for (const bad of ['Your test', 'not written yet', 'passed 0 of']) expect(shown).not.toContain(bad)
+  }
+})
+
+test('LV14: no form of the card counts what has not passed, and the terminal names no team or model', async ($, on) => {
+  session(on)
+  await $.turn.start({ text: '/boss x', turnId: 'm1' })
+  await $.turn.complete(done('STATUS: DONE', await spawn($, 'boss:builder', 'Add login', 'opus', BRIEF)))
+  const i = await spawn($, 'boss:inspector', 'Try it', 'sonnet', 'ASK: x\nREPO: /repo')
+  for (const shown of await everywhere($)) expect(shown).not.toMatch(/0 of \d|Proof/)
+  const lines = await band($)
+  expect(lines.join('\n')).not.toMatch(/opus|sonnet|builder|inspector/i)
+  // Its mark turns while work goes on, and is gone when the work is over.
+  expect(lines[1]).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]$/)
+  await $.turn.complete(done(PASSED, i))
+  const [, alt, text] = await everywhere($)
+  for (const shown of [alt, text]) expect(shown).toContain('2 of 2 checks passed')
+  expect(text).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|builder|inspector/i)
+})
+
+test('E3: what a find hands to xargs or to a for loop with no list is checked where the find looks', async ($, on) => {
+  desk(on)
+  const i = await spawn($, 'inspector', 'Test the fix', 'haiku')
+  const b = `${(await briefed($, '/x/DC Home')).agentId}`
+  const ro = (command: string) => bash($, command, i)
+  const build = (command: string) => bash($, command, b)
+  for (const feed of ['xargs rm', 'xargs -0 rm -f', 'xargs -n 1 rm', 'xargs -I {} rm {}', 'grep -v keep | xargs rm', 'sudo xargs /bin/rm']) {
+    expect(await build(`find /etc/old -type f -print0 | ${feed}`)).toContain('outside')
+    expect(await ro(`find /repo/old -type f -print0 | ${feed}`)).toContain('outside')
+    expect(await build(`find old -type f -print0 | ${feed}`)).toBeUndefined()
+    expect(await ro(`find ${S2}/x -type f -print0 | ${feed}`)).toBeUndefined()
+  }
+  expect(await build("find /etc/old -type f -exec sh -c 'for f do rm \"$f\"; done' _ {} +")).toContain('boss-live: ')
+  expect(await build('find /etc -name hosts | xargs grep -l x')).toBeUndefined()
+  expect(await ro('find /repo -name a.ts | xargs grep -n x')).toBeUndefined()
+  // Another command's list is not the find's.
+  expect(await build('find /etc -name hosts; git ls-files old | xargs rm')).toBeUndefined()
+})
+
+test('E3: a reader deletes nothing through a find’s own command, wherever it looks', async ($, on) => {
+  desk(on)
+  const i = await spawn($, 'inspector', 'Test the fix', 'haiku')
+  const ro = async (command: string) => [command, (await bash($, command, i)) ?? 'ran']
+  for (const end of ['-exec rm {} \\;', '-execdir rm {} \\;', '-ok rm {} \\;', '-okdir rm {} \\;', '-exec rm {} +', '-exec sudo rm {} \\;', "-exec sh -c 'rm {}' \\;", '-exec ls {} \\; -exec rm {} \\;', '-delete']) {
+    for (const place of [`${S2}/x`, '/repo/old']) {
+      for (const command of [`find ${place} ${end}`, `sudo find ${place} ${end}`]) expect(await ro(command)).toEqual([command, expect.stringMatching(/outside the scratchpad|find -delete/)])
+    }
+  }
+  for (const command of [`find ${S2}/x -exec grep -l x {} \\;`, `find ${S2}/x -type f | xargs rm`, `cd ${S2}/x && find . -exec rm {} \\;`]) expect(await ro(command)).toEqual([command, 'ran'])
+})
+
+test('E3: a builder deletes and writes through any find only inside REPO and the scratchpad', async ($, on) => {
+  desk(on)
+  const b = `${(await briefed($, '/x/DC Home')).agentId}`
+  const build = async (command: string) => [command, (await bash($, command, b)) ?? 'ran']
+  const ways = (place: string) => [
+    ...['-exec unlink {} \\;', '-type f | xargs unlink'].map(end => `find ${place} ${end}`),
+    ...['-delete', '-exec rm {} \\;', '-type f | xargs rm'].map(end => `gfind ${place} ${end}`),
+    ...['-fprint', '-fprint0', '-fls'].map(test => `find /etc -name hosts ${test} ${place}/list`),
+    `find /etc -name hosts -fprintf ${place}/list '%p'`,
+  ]
+  for (const command of ways('/etc/old')) expect(await build(command)).toEqual([command, expect.stringContaining('outside')])
+  for (const command of [...ways('/x/DC\\ Home/old'), ...ways(`${S2}/x`), 'find /etc -name hosts -fprint /dev/null']) expect(await build(command)).toEqual([command, 'ran'])
+})
+
+const VIDEO = `${BRIEF}\nFACTS: Before the first edit, read /p/skills/boss/video.md from "For the maker" to the end`
+const FRESH = 'Looking at it with fresh eyes'
+const STILLS = `The stills are ready.\nSTILLS: ${S2}/film/sheet.png`
+
+test('VW1: a video maker that hands its stills over has not landed: no inspector is asked for, the card says who looks, and a message goes on', async ($, on) => {
+  const { clock, toasts } = session(on)
+  on('classic.PostToolUse', () => ({}))
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+  await begin($, 'm1')
+  const b = await spawn($, 'boss:builder', 'Umbrella video', 'opus', VIDEO)
+  await clock.advance(120_000)
+  await $.turn.complete(done(STILLS, b))
+  expect((await agentBack($)).additionalContext ?? []).toEqual([])
+  expect(await finalReply($, 'Your video is coming.')).toBeUndefined()
+  for (const shown of await everywhere($)) {
+    expect(shown).toContain(FRESH)
+    expect(shown).not.toMatch(/STILLS|sheet|viewer|finished|not checked/i)
+  }
+  expect((await card($))?.alt).toContain('Steps: Plan skipped, Build now, Check next, Done next')
+  expect(toasts).toEqual([])
+
+  await $.turn.start({ text: 'GO', turnId: 'w1', agentId: b })
+  expect((await card($))?.alt).toContain('Now: Getting started')
+  await $.turn.complete(done('STATUS: DONE\nFILES: /repo/page.html', b))
+  expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
+})
+
+test('VW1c: stills nobody looks at, with boss’s turn over, are not shown as being looked at for hours', async ($, on) => {
+  const { clock } = session(on)
+  on('classic.PostToolUse', () => ({}))
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+  await begin($, 'm1')
+  const b = await spawn($, 'boss:builder', 'Umbrella video', 'opus', VIDEO)
+  await finish($, 'm1', 'Your video is coming.')
+  await clock.advance(120_000)
+  await $.turn.complete(done(STILLS, b))
+  // Boss's next turn is a moment away.
+  for (const shown of await everywhere($)) expect(shown).toContain(FRESH)
+  await clock.advance(180 * 60_000)
+  for (const shown of await everywhere($)) expect(shown).not.toMatch(/fresh eyes|3 h/)
+})
+
+test('VW1d: the picture card, the small line and the terminal tell the same time', async ($, on) => {
+  const { clock } = session(on)
+  await begin($, 'm1')
+  const b = await spawn($, 'boss:builder', 'Add login', 'opus', BRIEF)
+  await clock.advance(12 * 60_000)
+  await $.turn.complete(done('STATUS: DONE\nFILES: /repo/a.ts', b))
+  await spawn($, 'boss:inspector', 'Try it', 'opus', BRIEF)
+  await clock.advance(20_000)
+  expect((await card($))?.source).toContain('>12 min<')
+  expect(await band($)).toContain('12:20')
+})
+
+test('VW1b: only a video maker stops with STILLS, a report that names its stills is a report, and a reload forgets no maker', async ($, on) => {
+  const { clock } = session(on)
+  on('classic.PostToolUse', () => ({}))
+  on('session.start', (_, e) => ({ cwd: e.cwd }) as never)
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+  await $.turn.complete(done(STILLS, await spawn($, 'boss:builder', 'Add login', 'opus', BRIEF)))
+  expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
+  await clock.advance(1000)
+  await $.turn.complete(done(`STATUS: DONE\nFILES: /repo/page.html\n${STILLS}`, await spawn($, 'boss:builder', 'One video', 'opus', VIDEO)))
+  expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
+  const c = await spawn($, 'boss:builder', 'Two video', 'opus', VIDEO)
+  await $.session.start({ cwd: '/repo', surface: 'vscode' } as never)
+  await $.turn.complete(done(`\`STILLS: ${S2}/film/last\``, c))
+  expect((await agentBack($)).additionalContext ?? []).toEqual([])
+})
+
+test('VW2: the viewer only reads, is on the card in plain words, and its words are no inspector’s verdict', async ($, on) => {
+  const { clock } = session(on)
+  on('classic.PostToolUse', () => ({}))
+  await begin($, 'm1')
+  const b = await spawn($, 'boss:builder', 'Umbrella video', 'opus', VIDEO)
+  await $.turn.complete(done(STILLS, b))
+  const v = await spawn($, 'boss:viewer', 'Look at the pictures', 'opus', `PICTURES: ${S2}/film/sheet.png`)
+  const write = (file_path: string) => $.tool.call({ tool: 'Write', file_path, content: 'x', agentId: v })
+  expect((await write('/repo/scene.js')).deny).toContain('viewers may not write files')
+  expect(await bash($, 'git commit -m x', v)).toContain('viewers may not')
+  expect(await bash($, `ffmpeg -v error -ss 3 -i /repo/film.mp4 -frames:v 1 ${S2}/v/3.png`, v)).toBeUndefined()
+  await clock.advance(2000)
+  for (const shown of await everywhere($)) {
+    expect(shown).toContain(FRESH)
+    expect(shown).not.toContain('Look at the pictures')
+  }
+  expect((await band($)).join('\n')).not.toMatch(/opus|viewer|builder/i)
+  expect((await card($))?.alt).toContain('Steps: Plan skipped, Build now, Check next, Done next')
+  await $.turn.complete(done('GO\nVERDICT: PASS\nCHECKS:\n- it plays: PASS', v))
+  const shown = (await everywhere($)).join('\n')
+  expect(shown).toContain(FRESH)
+  expect(shown).not.toMatch(/passed/)
+})
+
+const NOT_CHECKED_FILM = 'never checked after you last drew it'
+const SAY_UNCHECKED = 'I could not check this film'
+const landing = ($: Engine, id: string, answer: string, again = false) =>
+  $.classic.SubagentStop({ agent_id: id, agent_type: 'boss:builder', agent_transcript_path: '', stop_hook_active: again, last_assistant_message: answer } as never) as Promise<{ block?: string }>
+const FILM_DONE = 'STATUS: DONE\nFILES: /repo/film.mp4, /x/film'
+const PASSED_FILM = 'pass  black: none\nevery measured point passed\n'
+const K = 'node "/p/skills/boss/film'
+
+// A video maker, and what each of its commands prints.
+async function maker($: Engine, on: On) {
+  const says = { out: '', isError: false }
+  const { clock } = session(on, () => ({ result: { stdout: says.out, stderr: '', interrupted: false }, ...(says.isError ? { isError: true } : {}) }))
+  on('classic.PostToolUse', () => ({}))
+  on('classic.SubagentStop', () => ({}))
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+  const id = await spawn($, 'boss:builder', 'Umbrella video', 'opus', VIDEO)
+  const run = async (command: string, out = '', isError = false) => {
+    Object.assign(says, { out, isError })
+    await bash($, command, id)
+    Object.assign(says, { out: '', isError: false })
+  }
+  return { id, run, says, clock }
+}
+
+test('VW3: a film nobody checked goes back to its maker once; the second time it passes and boss is told to say so', async ($, on) => {
+  const { id, run } = await maker($, on)
+  await run(`${K}/film.mjs" render /x/film /repo/film.mp4 --sound /x/film/mix.wav`)
+  await run(`${K}/check.mjs" /repo/film.mp4 --timing /x/film/timing.json`, 'FAIL  black: 3.0-4.0 s\n1 points failed\n', true)
+  expect((await landing($, id, FILM_DONE)).block).toContain(NOT_CHECKED_FILM)
+  expect((await landing($, id, FILM_DONE, true)).block).toBeUndefined()
+  await $.turn.complete(done(FILM_DONE, id))
+  const back = (await agentBack($)).additionalContext ?? []
+  expect(back[0]).toContain(SAY_UNCHECKED)
+  expect(back[1]).toBe(BUILDER_BACK)
+  expect((await agentBack($)).additionalContext ?? []).toEqual([])
+})
+
+test('VW3a: a report sent with the report tool is stopped before it is handed over, once, and a film that passes later is not called unchecked', async ($, on) => {
+  const { id, run } = await maker($, on)
+  const report = (message: string) => $.tool.call({ tool: 'SubagentHandback', message, agentId: id } as never) as Promise<{ deny?: string }>
+  expect((await report(STILLS)).deny).toBeUndefined()
+  await run(`${K}/film.mjs" render /x/film /repo/film.mp4`)
+  expect((await report(FILM_DONE)).deny).toContain(NOT_CHECKED_FILM)
+  // Never twice, by either way.
+  expect((await report(FILM_DONE)).deny).toBeUndefined()
+  expect((await landing($, id, FILM_DONE)).block).toBeUndefined()
+  await $.turn.complete(done(FILM_DONE, id))
+  await run(`${K}/check.mjs" /repo/film.mp4 --timing /x/film/timing.json`, PASSED_FILM)
+  await $.turn.complete(done(FILM_DONE, id))
+  expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
+})
+
+test('VW3b: a film checked after its last drawing passes, however the check was run; one drawn again after it does not', async ($, on) => {
+  const { id, run, says } = await maker($, on)
+  // Each time it is asked anew: a maker is sent back once an ask.
+  const isBack = async (answer = FILM_DONE) => {
+    await $.turn.start({ text: 'again', turnId: 'w1', agentId: id })
+    return (await landing($, id, answer)).block !== undefined
+  }
+  // A film named in the report counts though no drawing was seen.
+  expect(await isBack()).toBe(true)
+  await run(`cd /x && HYPERFRAMES_NO_TELEMETRY=1 hyperframes render -q delivery -f 30 -o /repo/film.mp4 && ${K}/check.mjs" /repo/film.mp4 --timing t.json`, PASSED_FILM)
+  expect(await isBack()).toBe(false)
+  await run(`${K}/film.mjs" stills /x/film 1.2,3.6`)
+  expect(await isBack()).toBe(false)
+  await run(`${K}/film.mjs" render /x/film /repo/film.mp4`)
+  expect(await isBack()).toBe(true)
+  // Reading the checker's own code is no check.
+  await run(`grep passed ${K}/check.mjs"`, "stop(failed ? 1 : 0, 'every measured point passed');")
+  expect(await isBack()).toBe(true)
+  // Run in the background, its words are read from a file.
+  says.out = `     1\t${PASSED_FILM}`
+  await $.tool.call({ tool: 'Read', file_path: `${S2}/check.log`, agentId: id })
+  expect(await isBack()).toBe(false)
+  await run(`${K}/real.mjs" job.json --out /x/real`, PASSED_FILM)
+  expect(await isBack()).toBe(false)
+  await $.turn.complete(done(FILM_DONE, id))
+  expect((await agentBack($)).additionalContext).toEqual([BUILDER_BACK])
+})
+
+test('VW3c: a page with no film, a film not finished, stills handed over and any other agent are never sent back', async ($, on) => {
+  const { id } = await maker($, on)
+  for (const answer of ['STATUS: DONE\nFILES: /repo/index.html\nDEVIATIONS: no film.mp4, as they wished', 'STATUS: BLOCKED\nFILES: /repo/film.mp4', STILLS, 'Still drawing.']) expect((await landing($, id, answer)).block).toBeUndefined()
+  const other = await spawn($, 'boss:builder', 'Add login', 'opus', BRIEF)
+  expect((await landing($, other, FILM_DONE)).block).toBeUndefined()
+  const film = await spawn($, 'boss:filmmaker', 'Bottle', 'sonnet', VIDEO)
+  expect((await landing($, film, FILM_DONE)).block).toBeUndefined()
+})
+
+const handOver = ($: Engine, id: string, message: string) => $.tool.call({ tool: 'SubagentHandback', message, agentId: id } as never) as Promise<{ deny?: string }>
+const asks = ($: Engine, id: string, text: string) => $.turn.start({ text, turnId: `w-${text}`, agentId: id })
+const NOTICE = '<task-notification>the drawing ended</task-notification>'
+const DRAWS = `${K}/film.mjs" render /x/film /repo/film.mp4`
+const CHECKS = `${K}/check.mjs" /repo/film.mp4 --timing /x/film/timing.json`
+
+test('VW4: a film sent back to its maker once still owes an inspector’s PASS at the final reply', async ($, on) => {
+  const { id, run } = await maker($, on)
+  await begin($, 'm1')
+  await run(DRAWS)
+  expect((await handOver($, id, FILM_DONE)).deny).toContain(NOT_CHECKED_FILM)
+  await run(CHECKS, PASSED_FILM)
+  expect((await handOver($, id, FILM_DONE)).deny).toBeUndefined()
+  await $.turn.complete(done(FILM_DONE, id))
+  expect(await finalReply($, 'Your film is ready: /repo/film.mp4')).toContain('has no inspector PASS')
+})
+
+test('VW5: a maker is sent back once for each change it is asked for, by the tool or by plain words, never twice in one', async ($, on) => {
+  const { id, run } = await maker($, on)
+  const tool = async () => (await handOver($, id, FILM_DONE)).deny !== undefined
+  const words = async () => (await landing($, id, FILM_DONE)).block !== undefined
+  await run(DRAWS)
+  expect([await tool(), await tool(), await words()]).toEqual([true, false, false])
+  await $.turn.complete(done(FILM_DONE, id))
+  await asks($, id, 'make it slower')
+  await run(DRAWS)
+  expect([await words(), await words(), await tool()]).toEqual([true, false, false])
+  await $.turn.complete(done(FILM_DONE, id))
+  // Its own background command is no new ask.
+  await asks($, id, NOTICE)
+  expect([await words(), await tool()]).toEqual([false, false])
+  await $.turn.complete(done(FILM_DONE, id))
+  await asks($, id, 'and brighter')
+  await run(DRAWS)
+  expect(await tool()).toBe(true)
+  await run(CHECKS, PASSED_FILM)
+  expect([await tool(), await words()]).toEqual([false, false])
+})
+
+test('VW5b: a maker known only from before a reload is sent back for the film it draws after it, and not for one it did not touch', async ($, on) => {
+  // What the session kept: the maker of this test under a name this load never met.
+  let kept: unknown
+  let isReloaded = false
+  on('state.set', (_, e, next) => {
+    if (e.key === 'live' && !isReloaded) kept = e.value
+    return next(e)
+  })
+  on('state.get', (_, e, next) => (e.key === 'live' && isReloaded ? { value: { value: JSON.parse(JSON.stringify(kept).replaceAll('Umbrella video-id', 'old-id')), version: 1 } } : next(e)) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }) as never)
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  const { id, run, says } = await maker($, on)
+  await run(DRAWS)
+  await $.turn.complete(done(FILM_DONE, id))
+  isReloaded = true
+  await $.session.start({ cwd: '/repo', surface: 'vscode' } as never)
+  await asks($, 'old-id', 'how long is it?')
+  expect((await handOver($, 'old-id', FILM_DONE)).deny).toBeUndefined()
+  await asks($, 'old-id', 'make it slower')
+  await bash($, DRAWS, 'old-id')
+  expect((await handOver($, 'old-id', FILM_DONE)).deny).toContain(NOT_CHECKED_FILM)
+  says.out = PASSED_FILM
+  await asks($, 'old-id', 'and brighter')
+  await bash($, `${DRAWS} && ${CHECKS}`, 'old-id')
+  expect((await handOver($, 'old-id', FILM_DONE)).deny).toBeUndefined()
+})
+
+const LOOK_READY = 'The look is ready. Boss goes on when you write'
+const OVER = /\bdone\b(?! next)|finished|not checked|fresh eyes|Done now/i
+
+test('VW6: stills nobody picks up say calmly that the look is ready, at Build, never that the film is done', async ($, on) => {
+  const { clock } = session(on)
+  on('classic.PostToolUse', () => ({}))
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+  await begin($, 'm1')
+  const b = await spawn($, 'boss:builder', 'Umbrella video', 'opus', VIDEO)
+  await finish($, 'm1', 'Your video is coming.')
+  await clock.advance(120_000)
+  await $.turn.complete(done(STILLS, b))
+  await clock.advance(70_000)
+  for (const shown of await everywhere($)) expect(shown).toContain(LOOK_READY)
+  const drawn = await card($)
+  expect(drawn?.source).toContain('aria-label="Paused. Umbrella video. ')
+  expect(drawn?.source).toMatch(/class="road now"[^>]*>Build</)
+  // It rests: nothing glows.
+  expect(drawing(drawn?.source)).not.toContain('glow')
+  expect(drawn?.alt).toContain('Boss: Paused. ')
+  expect(drawn?.alt).toContain('Steps: Plan skipped, Build now, Check next, Done next')
+  expect(drawn?.alt).not.toMatch(OVER)
+  const text = (await band($)).join('\n')
+  expect(text).toContain('Paused')
+  expect(text).not.toMatch(/finished|not checked|fresh eyes|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/i)
+
+  // They write, boss picks it up, and the film really ends with no check.
+  await begin($, 'm2', 'go on')
+  await asks($, b, 'GO')
+  expect((await everywhere($)).join('\n')).not.toContain(LOOK_READY)
+  await $.turn.complete(done(FILM_DONE, b))
+  await finish($, 'm2', 'Here it is.')
+  await clock.advance(70_000)
+  for (const shown of await everywhere($)) expect(shown).toContain('Finished, not checked')
+})
+
+test('VW6b: a session opened again over stills says the same at once, and another builder’s finished film ends the wait', async ($, on) => {
+  const { clock } = session(on)
+  // No main turn seen by this load, and none runs.
+  const quiet = async () => {
+    const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, isWorking: false }, surface: 'vscode' } as never)
+    const all = await ui.findAll({})
+    await ui.unmount()
+    return JSON.stringify(all.map(el => (el.props as { alt?: string }).alt ?? ''))
+  }
+  await $.turn.complete(done(STILLS, await spawn($, 'boss:builder', 'Umbrella video', 'opus', VIDEO)))
+  await clock.advance(5000)
+  expect(await quiet()).toContain(LOOK_READY)
+  expect(await quiet()).not.toMatch(OVER)
+  await $.turn.complete(done(FILM_DONE, await spawn($, 'boss:builder', 'Umbrella video again', 'opus', VIDEO)))
+  expect(await quiet()).toContain('Finished, not checked')
+})
+
+test('VW7: boss is told of an unchecked film though its maker was woken and ended with other words; a passed or dropped one is not told', async ($, on) => {
+  const { id, run } = await maker($, on)
+  await begin($, 'm1')
+  const told = async () => ((await agentBack($)).additionalContext ?? []).some(line => line.includes(SAY_UNCHECKED))
+  const landsUnchecked = async () => {
+    await asks($, id, 'again')
+    await run(DRAWS)
+    await landing($, id, FILM_DONE)
+    await $.turn.complete(done(FILM_DONE, id))
+    await asks($, id, NOTICE)
+  }
+  await landsUnchecked()
+  await $.turn.complete(done('Nothing more to do.', id))
+  expect([await told(), await told()]).toEqual([true, false])
+
+  await landsUnchecked()
+  await run(CHECKS, PASSED_FILM)
+  await $.turn.complete(done('Nothing more to do.', id))
+  expect(await told()).toBe(false)
+
+  // Passed, then drawn once more: the pass was for another film.
+  await landsUnchecked()
+  await run(CHECKS, PASSED_FILM)
+  await run(DRAWS)
+  await $.turn.complete(done('Nothing more to do.', id))
+  expect(await told()).toBe(true)
+
+  await landsUnchecked()
+  await $.turn.complete(done('DROPPED: the film', id))
+  expect(await told()).toBe(false)
+
+  await landsUnchecked()
+  await $.turn.complete(aborted(id))
+  await $.tool.call({ tool: 'TaskStop', task_id: id } as never)
+  expect(await told()).toBe(false)
+})
+
+test('VW8: a maker sent back is told to check a film of filmed clips the way real.mjs does', async ($, on) => {
+  const { id, run } = await maker($, on)
+  await run(`${K}/real.mjs" job.json --out /x/real`)
+  const { deny = '' } = await handOver($, id, FILM_DONE)
+  expect(deny).toContain('made with real.mjs: add `--clips`')
+  expect(deny).toContain('check.mjs" <the film> --timing <its timing.json>`')
+  expect(deny.length).toBeLessThan(420)
+})
+
+test('E3: no agent deletes a folder tree through a find’s own command, in the scratchpad either', async ($, on) => {
+  desk(on)
+  const i = await spawn($, 'inspector', 'Test the fix', 'haiku')
+  const b = `${(await briefed($, '/x/DC Home')).agentId}`
+  const command = `find ${S2}/x -type d -exec rm -rf {} +`
+  for (const id of [i, b]) expect(await bash($, command, id)).toContain('run rm -r outside the scratchpad')
+})
+
+test('E3: a reader’s find that first picks, then copies or edits, runs inside the scratchpad only, and never deletes', async ($, on) => {
+  desk(on)
+  const i = await spawn($, 'inspector', 'Test the fix', 'haiku')
+  const ro = async (command: string) => [command, (await bash($, command, i)) ?? 'ran']
+  const then = (place: string, run: string) => `find ${place} -type f -exec grep -q x {} \\; -exec ${run} \\;`
+  for (const command of [then('/repo', `cp {} ${S2}/`), ...[`mv {} ${S2}/y/`, 'sed -i s/a/b/ {}', 'touch {}', 'mkdir -p {}/y', `tee ${S2}/a`].map(run => then(`${S2}/x`, run))]) expect(await ro(command)).toEqual([command, 'ran'])
+  for (const command of [
+    ...['cp {} /repo/b/', 'mv {} /repo/', 'tee /repo/a', 'rm {}', 'rm -rf {}', '/bin/rm {}', 'sudo rm {}', "sh -c 'rm {}'", 'unlink {}'].map(run => then(`${S2}/x`, run)),
+    ...[`mv {} ${S2}/`, 'sed -i s/a/b/ {}', 'touch {}'].map(run => then('/repo', run)),
+  ]) expect(await ro(command)).toEqual([command, expect.stringContaining('outside the scratchpad')])
 })

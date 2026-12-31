@@ -80,7 +80,7 @@ Everything `sound.mjs` reads works here (`voice`, `music`, `effects`, `say`). Se
 
 ## 5. Make and check
 
-`node "KIT/real.mjs" job.json --out DIR` writes `DIR/film.mp4` and checks it. In the background, several minutes: never end your turn before the film is done. A missing, broken or too short file is named in one sentence: do what it says. All points must pass; `frozen` or `black` means choose other seconds.
+`node "KIT/real.mjs" job.json --out DIR` writes `DIR/film.mp4` and checks it. In the background, several minutes: never end your turn before the film is done. A missing, broken or too short file is named in one sentence: do what it says. All points must pass; `frozen`, `black` or `first picture` means choose other seconds.
 
 Then look at a full-size frame of every shot (`ffmpeg -ss 1.5 -i DIR/film.mp4 -frames:v 1 1.png`): no face cut or covered, words easy to read, nothing stretched, colours like the clip's. Change the job and run again.
 

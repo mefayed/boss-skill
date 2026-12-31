@@ -159,7 +159,7 @@ function make(jobFile, out) {
     '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-r', String(fps), '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
     '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-t', String(timing.seconds), '-movflags', '+faststart', final]);
   say(final);
-  return spawnSync(process.execPath, [path.join(HERE, 'check.mjs'), final, '--timing', path.join(out, 'timing.json')], {stdio: 'inherit'}).status ?? 1;
+  return spawnSync(process.execPath, [path.join(HERE, 'check.mjs'), final, '--timing', path.join(out, 'timing.json'), '--clips'], {stdio: 'inherit'}).status ?? 1;
 }
 
 // Tells what each clip and photo of a folder is, and makes one picture sheet for each clip.

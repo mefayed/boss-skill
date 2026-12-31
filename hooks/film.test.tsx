@@ -44,7 +44,9 @@ function studio(on: On, pad: string | null = SCRATCH, uid = '501\n', clock = moc
     return { model: 'claude-sonnet-4-5', agentId }
   })
   on('agent.list', () => ({ value: [...statuses].map(([id, status]) => ({ id, status, type: 'boss:filmmaker', description: '' })) }) as never)
-  on('tool.call', () => ({ result: ran }) as never)
+  // A picker the test holds open answers when it is told to.
+  const held: { picker: Promise<string> | null } = { picker: null }
+  on('tool.call', async (_, e) => (e.tool === 'AskUserQuestion' && held.picker !== null ? { result: { answers: { 'Film?': await held.picker } } } : { result: ran }) as never)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -82,7 +84,7 @@ function studio(on: On, pad: string | null = SCRATCH, uid = '501\n', clock = moc
       await clock.advance(Math.min(5 * SECOND, ms - gone))
     }
   }
-  return { clock, pass, toasts, prompts, disk, statuses, listed, own, at: () => now, answers: (result: unknown) => (ran = result) }
+  return Object.assign(held, { clock, pass, toasts, prompts, disk, statuses, listed, own, at: () => now, answers: (result: unknown) => (ran = result) })
 }
 type Studio = ReturnType<typeof studio>
 
@@ -428,11 +430,11 @@ test('film 5: a film agent has a builder’s rules, and installs nothing', async
   expect((await spawn($, 'No repo', 'boss:filmmaker', 'GOAL: a film')).deny).toBe('boss-live: add REPO: <absolute path> to the brief')
   const { agentId = '' } = await spawn($, 'Bottle')
   expect(s.prompts.get(agentId)).toContain('keep it slow')
-  for (const command of ['git push', 'git commit -m x', 'git reset --hard', 'rm -rf /repo/src', 'brew install --cask blender', 'winget install --id BlenderFoundation.Blender -e', 'sudo snap install blender --classic', 'pip3 install pillow', 'python3 -m pip install pillow', 'sh -c "brew upgrade ffmpeg"', 'echo x > /home/me/x', 'cp a.mp4 /Users/me/Desktop/a.mp4']) {
+  for (const command of ['git push', 'git commit -m x', 'git reset --hard', 'rm -rf /repo/src', 'brew install --cask blender', 'winget install --id BlenderFoundation.Blender -e', 'sudo snap install blender --classic', 'pip3 install pillow', 'python3 -m pip install pillow', 'sh -c "brew upgrade ffmpeg"', 'echo x > /home/me/x', 'cp a.mp4 /Users/me/Desktop/a.mp4', 'find /home/me/films -type f -delete', 'find -L ~/films -name "*.png" -delete', 'find /home/me/films -type f -exec rm {} +', 'find -f /home/me/films -type f -delete', 'find /home/me/films -type f -exec echo {} \\; -exec rm {} \\;', 'find /home/me/films -exec /bin/rm {} +', 'find /home/me/films -okdir rm {} \\;', 'find /home/me/films -exec sudo rm {} +', `find /home/me/films -exec sh -c 'rm "$1"' _ {} \\;`, `find /home/me/films -exec sh -c 'rm {}' \\;`, 'find /home/me/films /repo -delete']) {
     expect([command, (await bash($, command, agentId)).deny ?? 'ran']).not.toEqual([command, 'ran'])
   }
   const dir = folderOf(s, agentId)
-  for (const command of [`mkdir -p ${dir}/full-192`, `rm -rf ${dir}`, `cp ${dir}/film.mp4 /repo/bottle.mp4`, 'ffmpeg -version', 'git status']) expect([command, (await bash($, command, agentId)).deny]).toEqual([command, undefined])
+  for (const command of [`mkdir -p ${dir}/full-192`, `rm -rf ${dir}`, `find ${dir}/full-192 -type f -delete`, 'find /home/me/films -type f -exec ls {} +', 'find /repo/old -name "*.png" -exec rm {} +', `find ${dir}/full-192 -type f -exec echo {} \\; -exec rm {} \\;`, `cd ${dir} && find . -type f -delete`, `cp ${dir}/film.mp4 /repo/bottle.mp4`, 'ffmpeg -version', 'git status']) expect([command, (await bash($, command, agentId)).deny]).toEqual([command, undefined])
   const write = (file_path: string) => $.tool.call({ tool: 'Write', file_path, content: 'x', agentId })
   expect((await write('/home/me/film.py')).deny).toContain('outside REPO and the scratchpad')
   expect((await write('/repo/film.py')).deny).toBeUndefined()
@@ -561,7 +563,7 @@ for (const type of ['boss:builder', 'boss:filmmaker']) {
     for (const isMainOver of [false, true]) {
       if (isMainOver) await $.turn.complete({ answer: 'It could not be made.', durationMs: 1, isAborted: false, turnId: 'm1', reason: 'answer' })
       const lines = (await band($)).join('|')
-      expect(lines).toContain(`✗ ${role}`)
+      expect(lines).toContain(role === 'Filmmaker' ? 'film not finished' : 'got stuck')
       expect(lines).not.toMatch(/✓|\|Done\||Finished/)
       const drawn = await card($)
       expect(drawn?.alt).toContain(`1 ${role.toLowerCase()} stuck`)
@@ -631,7 +633,7 @@ for (const how of ['/boss:boss fix the footer link', 'fix the footer link', 'typ
     await ends($, check, PASSED)
     expect(s.toasts).toEqual(['Boss: inspector says it passed (1/1)'])
     alt = (await card($))?.alt ?? ''
-    expect(alt).toContain('Your test: click the footer link and see the contact page, inspector says it passed')
+    expect(alt).toContain('Your test: click the footer link and see the contact page, it passed')
     expect(alt).toMatch(/Now: .*Picture 1\d of 192/)
     expect(await stops($, 'The footer link is fixed.')).toBeUndefined()
     await replies($, 'm2', 'The footer link is fixed.')
@@ -657,7 +659,7 @@ for (const how of ['/boss:boss fix the footer link', 'fix the footer link', 'typ
     await replies($, 'm3', 'Your film is ready.')
     alt = (await card($))?.alt ?? ''
     expect(alt).toContain('Boss: Done')
-    expect(alt).toContain('Your test: open bottle.mp4 and see the bottle turn once, inspector says it passed')
+    expect(alt).toContain('Your test: open bottle.mp4 and see the bottle turn once, it passed')
     expect(await stops($, 'Your film is ready.')).toBeUndefined()
   })
 }
@@ -680,7 +682,7 @@ test('truth 1b: a film that lands while the fix is inspected gets no pass from i
   expect((await card($))?.alt).toContain('Your test: click the footer link')
   await s.pass(20 * SECOND)
   await ends($, check, PASSED)
-  expect((await card($))?.alt).toContain('Your test: click the footer link and see the contact page, inspector says it passed')
+  expect((await card($))?.alt).toContain('Your test: click the footer link and see the contact page, it passed')
   expect(await stops($, 'Both are ready.')).toContain('no inspector')
   await replies($, 'm2', 'Both are ready.')
   const alt = (await card($))?.alt ?? ''
@@ -709,7 +711,7 @@ test('truth 1c: both built, each inspector passes only the one it tried', async 
   await begins($, 'm4')
   expect(await stops($, 'Both are ready.')).toBeUndefined()
   await replies($, 'm4', 'Both are ready.')
-  expect((await card($))?.alt).toContain('inspector says it passed')
+  expect((await card($))?.alt).toContain('it passed')
 })
 
 test('truth 1e: a page asked with the film is inspected while the film is drawn', async ($, on) => {
@@ -930,6 +932,19 @@ test('truth 5: woken with its old pictures all there, a film is not said to be p
   expect(await words($)).toBe('Putting the film together')
 })
 
+test('truth 5: pictures emptied after their drawing ended are not being drawn', async ($, on) => {
+  const s = studio(on)
+  const { agentId = '' } = await spawn($, 'Bottle')
+  await render($, s, agentId, 'preview')
+  const dir = `${folderOf(s, agentId)}/preview-64`
+  s.disk.set(dir, every(64, SECOND, T0))
+  await s.pass(65 * SECOND)
+  await bash($, `find ${dir} -type f -delete`, agentId)
+  s.disk.set(dir, [])
+  await s.pass(5 * SECOND)
+  expect(await words($)).not.toMatch(/Drawing|Picture/)
+})
+
 for (const command of ['ffmpeg -y -i @/preview-64/%04d.png @/preview.mp4', 'ffmpeg -v error -i @/preview.mp4 -vf signalstats -f null -', 'cd /repo/blender && ffprobe @/preview.mp4', 'python3 @/measure.py']) {
   test(`truth 6: after the preview, "${command.slice(0, 30)}" in the background draws nothing`, async ($, on) => {
     const s = studio(on)
@@ -967,7 +982,7 @@ test('truth 7: the film’s last words go the moment its inspector starts', asyn
   await spawn($, 'Check film', 'boss:inspector', 'ASK: make a film\nREPO: /repo')
   const alt = (await card($))?.alt ?? ''
   expect(alt).toContain('Boss: Testing')
-  expect(alt).toContain('Now: Inspector trying your test')
+  expect(alt).toContain('Now: Trying it the way you would')
 })
 
 const inspect = ($: Engine, description: string, ask: string) => spawn($, description, 'boss:inspector', `ASK: ${ask}\nREPO: /repo`)
@@ -1007,7 +1022,7 @@ for (const how of ['itself', 'with an agent']) {
       const { agentId: check = '' } = await inspect($, 'Check footer', 'first fix the typo in the footer')
       await s.pass(20 * SECOND)
       await ends($, check, PASSED)
-      expect((await card($))?.alt).toContain(`${FOOTER_ROW}, inspector says it passed`)
+      expect((await card($))?.alt).toContain(`${FOOTER_ROW}, it passed`)
     }
     await replies($, how === 'itself' ? 'm2' : 'm3', 'The typo is fixed.')
     await waitsForWord($)
@@ -1050,8 +1065,8 @@ test('side 1b: "no, forget it" lets a preview go, in a message or a picker, with
 const FIX_ENDS = {
   'with no inspector': 'not proven yet',
   'with a FAIL': 'failed',
-  blocked: 'builder stuck',
-  stopped: 'builder stuck',
+  blocked: 'got stuck',
+  stopped: 'got stuck',
 } as const
 for (const how of Object.keys(FIX_ENDS) as (keyof typeof FIX_ENDS)[]) {
   for (const end of ['is inspected', 'is not'] as const) {
@@ -1092,7 +1107,7 @@ for (const how of Object.keys(FIX_ENDS) as (keyof typeof FIX_ENDS)[]) {
       await ends($, look, FILM_PASSED)
       await replies($, 'm3', 'Your film is ready.')
       alt = (await card($))?.alt ?? ''
-      expect(alt).toMatch(new RegExp(`Boss: Done.*${FILM_ROW}, inspector says it passed.*Task: make a film`))
+      expect(alt).toMatch(new RegExp(`Boss: Done.*${FILM_ROW}, it passed.*Task: make a film`))
       expect(alt).not.toMatch(/stuck|failed|footer|not checked/)
     })
   }
@@ -1153,7 +1168,7 @@ test('side 4: a builder woken for a change brings its own task and test back, bl
   expect(alt).toMatch(/Now: Film · Picture 1\d of 192/)
   await ends($, fix, 'STATUS: BLOCKED\nOPEN: which blue')
   alt = (await card($))?.alt ?? ''
-  expect(alt).toContain(`${FOOTER_ROW}, builder stuck`)
+  expect(alt).toContain(`${FOOTER_ROW}, got stuck`)
   await replies($, 'm3', 'Which blue do you want?')
   alt = (await card($))?.alt ?? ''
   expect(alt).toContain(`${FILM_ROW}, not proven yet`)
@@ -1281,7 +1296,7 @@ test('side 9: after a film, a fix asked in plain words keeps its goal as the tas
   await ends($, check, PASSED)
   await replies($, 'm2', 'Fixed.')
   expect(await task()).toBe('the footer link opens the contact page')
-  expect((await card($))?.alt).toContain(`${FOOTER_ROW}, inspector says it passed`)
+  expect((await card($))?.alt).toContain(`${FOOTER_ROW}, it passed`)
 })
 
 for (const wait of [
@@ -1335,3 +1350,378 @@ test('side 11: a report that also names its preview is a report', async ($, on) 
   await replies($, 'm1', 'Your film is ready.')
   expect((await card($))?.alt).toMatch(/Boss: Done.*1 filmmaker done.*not checked/)
 })
+
+// The preview handed over, boss's turn on it begun, its agent woken at once for the full film, and the question put in the picker.
+async function drawsEarly($: Engine, s: Studio) {
+  await says($, '/boss:boss make a film of a perfume bottle')
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+  await begins($, 'm1')
+  const { agentId = '' } = await spawn($, 'Bottle')
+  await replies($, 'm1', 'I am making your film.')
+  const dir = folderOf(s, agentId)
+  s.disk.set(`${dir}/preview-64`, every(64, SECOND, T0))
+  await render($, s, agentId, 'preview')
+  await s.pass(80 * SECOND)
+  await ends($, agentId, PREVIEW)
+  await begins($, 'm2', '')
+  await resume($, agentId, 'make the full film now')
+  await $.turn.start({ text: 'make the full film now', turnId: 'r1', agentId })
+  await render($, s, agentId)
+  s.disk.set(`${dir}/full-192`, every(192, 10 * SECOND, s.at()))
+  await ends($, agentId, 'The full film is being drawn; I go on when it is done.')
+  // The picker stays open until `answer` is called.
+  let give = (_: string) => {}
+  s.picker = new Promise<string>(resolve => (give = resolve))
+  const asked = $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Keep it as it is?', header: 'Film', multiSelect: false, options: [] }] } as never)
+  const answer = async (text: string) => {
+    give(text)
+    await asked
+    s.picker = null
+  }
+  await s.pass(121 * SECOND)
+  return { film: agentId, dir, answer }
+}
+const DRAWN = /Boss: Your turn · 1 question\..*Now: Picture 12 of 192 · about 30 min left/
+
+for (const word of ['OK', 'change', 'drop']) {
+  test(`early 1: the full film is drawn while the preview is asked about; the answer is ${word}`, async ($, on) => {
+    const s = studio(on)
+    const { film, dir, answer } = await drawsEarly($, s)
+    expect((await card($))?.alt).toMatch(DRAWN)
+    expect((await card($))?.source).toContain('>One question is waiting for you<')
+    expect((await band($)).join('|')).toMatch(/Your turn.*Picture 12 of 192/)
+    await answer(word === 'OK' ? 'Keep it as it is' : word === 'change' ? 'Make it slower' : 'Drop it')
+    if (word === 'OK') {
+      await replies($, 'm2', 'The full film is on its way.')
+      await s.pass(60 * SECOND)
+      expect((await card($))?.alt).toMatch(/Boss: Making your film\..*Now: Picture 18 of 192 · about 29 min left/)
+      expect(s.toasts).toEqual([])
+      return
+    }
+    // The word reaches the agent between its turns; it stops its own drawing and empties the folders.
+    await resume($, film, word)
+    await replies($, 'm2', 'On it.')
+    await $.turn.start({ text: word, turnId: 'r2', agentId: film })
+    await bash($, 'kill 4242; while kill -0 4242 2>/dev/null; do sleep 1; done', film)
+    s.disk.set(`${dir}/full-192`, s.disk.get(`${dir}/full-192`)?.filter(at => at <= s.at()) ?? [])
+    await s.pass(2 * SECOND)
+    expect((await card($))?.alt).not.toMatch(/of 192|min left/)
+    expect((await bash($, `rm -rf ${dir}/full-192 ${dir}/preview-64`, film)).deny).toBeUndefined()
+    s.disk.delete(`${dir}/full-192`)
+    s.disk.delete(`${dir}/preview-64`)
+    if (word === 'drop') {
+      await ends($, film, 'DROPPED: the drawing is stopped and its pictures are gone')
+      expect(await card($)).toBeNull()
+      // Its stopped drawing may wake it once more.
+      await $.turn.start({ text: 'the command ended', turnId: 'r3', agentId: film })
+      await ends($, film, 'DROPPED: the drawing is stopped and its pictures are gone')
+      await begins($, 'm3', '')
+      expect(await stops($, 'The film is dropped.')).toBeUndefined()
+      await replies($, 'm3', 'The film is dropped.')
+      expect(await card($)).toBeNull()
+      expect(s.toasts).toEqual([])
+      return
+    }
+    await render($, s, film, 'preview')
+    s.disk.set(`${dir}/preview-80`, every(80, SECOND, s.at()))
+    await s.pass(20 * SECOND)
+    expect((await card($))?.alt).toMatch(/Boss: Making your film\..*Now: Preview 20 of 80 · about 1 min left/)
+    await s.pass(70 * SECOND)
+    await ends($, film, PREVIEW)
+    expect((await card($))?.alt).toContain('Now: The preview is ready. Waiting for your answer')
+    expect(s.toasts).toEqual([])
+  })
+}
+
+test('early 2: a film finished before the answer waits for it, and is still owed its inspector', async ($, on) => {
+  const s = studio(on)
+  const { film, dir, answer } = await drawsEarly($, s)
+  // The last pictures come at once.
+  s.disk.set(`${dir}/full-192`, every(192, 1, s.at()))
+  await s.pass(5 * SECOND)
+  await $.turn.start({ text: 'done', turnId: 'r2', agentId: film })
+  await ends($, film, 'STATUS: DONE\nFILES: bottle.mp4')
+  const alt = (await card($))?.alt ?? ''
+  expect(alt).toMatch(/Boss: Your turn · 1 question\..*Now: Waiting for your answer/)
+  expect(alt).not.toMatch(/of 192|Finished|not checked/)
+  await answer('Keep it as it is')
+  // The same turn that asked: the answered picker excuses no film.
+  expect(await stops($, 'Your film is ready.')).toContain('no inspector')
+})
+
+test('early 3: a rough look at the characters asks for no inspector, and the work goes on beside its question', async ($, on) => {
+  const s = studio(on)
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+  await begins($, 'm1')
+  const { agentId = '' } = await spawn($, 'Fox')
+  await replies($, 'm1', 'I am making your film.')
+  // A still drawn in the background is no film being drawn.
+  await render($, s, agentId, 'look')
+  await s.pass(MINUTE)
+  await ends($, agentId, `LOOK: ${SCRATCH}/look.png`)
+  expect((await card($))?.alt).toMatch(/Boss: Your turn\..*Now: A first look is ready\. Waiting for your answer/)
+  expect((await card($))?.alt).not.toMatch(/preview is ready|filmmaker (done|stopped)/)
+  await begins($, 'm2', '')
+  expect(await stops($, 'Here is a rough look.')).toBeUndefined()
+  await resume($, agentId, 'go on')
+  await $.turn.start({ text: 'go on', turnId: 'r1', agentId })
+  await replies($, 'm2', '1. Are these the right characters?\n\nReply "go"')
+  await $.tool.call({ tool: 'Read', file_path: `${SCRATCH}/still.png`, agentId } as never)
+  await s.pass(5 * SECOND)
+  expect((await card($))?.alt).toMatch(/Boss: Your turn · 1 question\..*Now: Checking how it looks/)
+  await says($, 'go')
+  await begins($, 'm3', 'go')
+  await replies($, 'm3', 'Good, I go on.')
+  expect((await card($))?.alt).toContain('Boss: Making your film')
+  await ends($, agentId, PREVIEW)
+  expect((await card($))?.alt).toContain('Now: The preview is ready. Waiting for your answer')
+})
+
+const GONE = 'DROPPED: the film of the bottle'
+// The card and the band say the film was stopped, and nobody waits for it.
+const saysStopped = async ($: Engine, rest: RegExp) => {
+  const { alt = 'no card', source = '' } = (await card($)) ?? {}
+  expect(alt).toMatch(/1 filmmaker stopped/)
+  expect(alt).toMatch(rest)
+  expect(`${alt}|${source}`).not.toMatch(/filmmaker waiting|preview is ready|Making your film/)
+  expect((await band($)).join('|')).not.toContain('●')
+}
+
+for (const how of ['its agent', 'a word to boss']) {
+  test(`drop 1: a film dropped beside other work of the same ask is stopped, not waiting (${how})`, async ($, on) => {
+    const s = studio(on)
+    await says($, '/boss:boss make a film of a perfume bottle and fix the footer link')
+    await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+    await begins($, 'm1')
+    const { agentId: film = '' } = await spawn($, 'Bottle')
+    const { agentId: fix = '' } = await spawn($, 'Footer', 'boss:builder', FOOTER)
+    if (how === 'its agent') {
+      await replies($, 'm1', 'Both are on their way.')
+      await ends($, film, GONE)
+    } else {
+      await ends($, film, PREVIEW)
+      await replies($, 'm1', 'Here is a quick preview.')
+      await says($, 'no, forget it')
+      await begins($, 'm2', 'no, forget it')
+      await replies($, 'm2', 'All right, I dropped it.')
+    }
+    await saysStopped($, /1 builder working/)
+    await s.pass(20 * SECOND)
+    await ends($, fix, 'STATUS: DONE')
+    await saysStopped($, /1 builder done/)
+    expect(s.toasts.filter(one => /stopped/.test(one))).toEqual([])
+  })
+}
+
+// A film dropped while it is drawn, then other work at the card.
+async function droppedThenFix($: Engine, s: Studio) {
+  const { film, answer } = await drawsEarly($, s)
+  await answer('Drop it')
+  await resume($, film, 'drop')
+  await $.turn.start({ text: 'drop', turnId: 'r2', agentId: film })
+  await replies($, 'm2', 'I dropped it.')
+  await bash($, 'kill 4242', film)
+  await ends($, film, GONE)
+  expect(await card($)).toBeNull()
+  await says($, '/boss:boss fix the footer link')
+  await begins($, 'm3', '/boss:boss fix the footer link')
+  return film
+}
+const NOTICE = '<task-notification>\n<task-id>job-1</task-id>\n<status>killed</status>\n</task-notification>'
+
+for (const isSpawn of [false, true]) {
+  test(`drop 2: the notice of a dropped film’s killed drawing leaves the card to the other work${isSpawn ? ', told as a resume too' : ''}`, async ($, on) => {
+    const s = studio(on)
+    const film = await droppedThenFix($, s)
+    const wakes = async (turnId: string) => {
+      if (isSpawn) await resume($, film, NOTICE)
+      await $.turn.start({ text: NOTICE, turnId, agentId: film })
+    }
+    // Before the other work has an agent, then beside it.
+    await wakes('n1')
+    expect((await card($))?.alt ?? '').not.toMatch(/Making your film|filmmaker/)
+    await ends($, film, GONE)
+    const { agentId: fix = '' } = await spawn($, 'Footer', 'boss:builder', FOOTER)
+    await wakes('n2')
+    for (const isOver of [false, true]) {
+      if (isOver) await ends($, film, GONE)
+      expect((await card($))?.alt).toMatch(/Boss: Building.*click the footer link/)
+      expect((await card($))?.alt).not.toMatch(/Making your film|filmmaker (?:working|waiting)/)
+    }
+    await ends($, fix, 'STATUS: DONE')
+    expect(await stops($, 'The footer link is fixed. Not tried.')).toBeUndefined()
+    // The person asks for it after all.
+    await says($, 'make the film after all')
+    await begins($, 'm4', 'make the film after all')
+    await resume($, film, 'make it')
+    await $.turn.start({ text: 'make it', turnId: 'r3', agentId: film })
+    expect((await card($))?.alt).toMatch(/Making your film.*open bottle.mp4/)
+    await ends($, film, 'STATUS: DONE')
+    expect(await stops($, 'Your film is ready.')).toContain('no inspector')
+  })
+}
+
+test('drop 2b: a word that reaches a dropped film’s agent in that extra turn brings the film back', async ($, on) => {
+  const s = studio(on)
+  const film = await droppedThenFix($, s)
+  // The notice excuses the film as it was; the message makes it owed again.
+  await resume($, film, NOTICE)
+  await $.turn.start({ text: NOTICE, turnId: 'n1', agentId: film })
+  // It is at work, so the message starts no run of its own.
+  const { deny } = await $.tool.call({ tool: 'SendMessage', to: film, message: 'make it after all' } as never)
+  expect(deny).toBeUndefined()
+  expect((await card($))?.alt).toMatch(/Making your film.*open bottle.mp4/)
+  await ends($, film, 'STATUS: DONE')
+  expect(await stops($, 'Your film is ready.')).toContain('no inspector')
+})
+
+for (const order of ['before', 'after']) {
+  test(`drop 2c: asked for after all, a dropped film comes back when its agent’s turn starts ${order} the message returns`, async ($, on) => {
+    const s = studio(on)
+    const film = await droppedThenFix($, s)
+    if (order === 'after') await resume($, film, 'make it after all')
+    await $.turn.start({ text: 'make it after all', turnId: 'r3', agentId: film })
+    if (order === 'before') await resume($, film, 'make it after all')
+    await replies($, 'm3', 'I am making it after all.')
+    expect((await card($))?.alt).toMatch(/Making your film.*open bottle.mp4/)
+    await ends($, film, 'STATUS: DONE')
+    await begins($, 'm4', '')
+    expect(await stops($, 'Your film is ready.')).toContain('no inspector')
+  })
+}
+
+// A film reported finished, boss's turn over, then a change its agent is at work on.
+async function finishedThenChange($: Engine, isTried = false) {
+  await says($, '/boss:boss make a film of a perfume bottle')
+  await $.tool.call({ tool: 'Skill', skill: 'boss:boss' } as never)
+  await begins($, 'm1')
+  const { agentId: film = '' } = await spawn($, 'Bottle')
+  await replies($, 'm1', 'I am making your film.')
+  await ends($, film, 'STATUS: DONE\nFILES: bottle.mp4')
+  if (isTried) await ends($, (await inspect($, 'Check film', 'make a film of a perfume bottle')).agentId ?? '', FILM_PASSED)
+  await says($, 'make it slower')
+  await begins($, 'm2', 'make it slower')
+  await resume($, film, 'make it slower')
+  await $.turn.start({ text: 'make it slower', turnId: 'r1', agentId: film })
+  await replies($, 'm2', 'On it.')
+  expect((await card($))?.alt).toContain('Making your film')
+  await says($, 'drop it')
+  await begins($, 'm3', 'drop it')
+  return film
+}
+
+for (const [how, word] of [['a turn of its own', 'drop the change; the finished film stays'], ['a turn of its own', 'drop that change'], ['the turn it is at', 'Drop the change. The finished film stays.']] as const) {
+  test(`drop 3: a change dropped leaves the finished film, still owed its inspector ("${word}" in ${how})`, async ($, on) => {
+    const s = studio(on)
+    const film = await finishedThenChange($)
+    if (how === 'the turn it is at') await $.tool.call({ tool: 'SendMessage', to: film, message: word } as never)
+    else {
+      await resume($, film, word)
+      await $.turn.start({ text: word, turnId: 'r2', agentId: film })
+    }
+    await replies($, 'm3', 'I am dropping the change.')
+    await ends($, film, GONE)
+    const isLanded = async () => expect((await card($))?.alt).toMatch(/^Boss: Done.*open bottle.mp4 and see the bottle turn once, not checked/)
+    await isLanded()
+    // The end of its killed drawing changes nothing, nor does it excuse the film.
+    await resume($, film, NOTICE)
+    await $.turn.start({ text: NOTICE, turnId: 'n1', agentId: film })
+    await isLanded()
+    await ends($, film, GONE)
+    await begins($, 'm4', '')
+    expect(await stops($, 'The change is dropped. Your film stays as it was.')).toContain('no inspector')
+    const { agentId: look = '' } = await inspect($, 'Check film', 'make a film of a perfume bottle')
+    await s.pass(5 * SECOND)
+    await ends($, look, FILM_PASSED)
+    expect(await stops($, 'Your film stays as it was.')).toBeUndefined()
+    await replies($, 'm4', 'Your film stays as it was.')
+    expect((await card($))?.alt).toContain(`${FILM_ROW}, it passed`)
+  })
+}
+
+for (const [what, word, isTried] of [['the finished film dropped too', 'delete the finished film as well', false], ['a change to a film that passed dropped', 'drop the change; the finished film stays', true]] as const) {
+  test(`drop 3b: ${what}: no inspector is asked for`, async ($, on) => {
+    studio(on)
+    const film = await finishedThenChange($, isTried)
+    await resume($, film, word)
+    await $.turn.start({ text: word, turnId: 'r2', agentId: film })
+    await replies($, 'm3', 'I am dropping it.')
+    await ends($, film, GONE)
+    expect(await card($)).toBeNull()
+    await begins($, 'm4', '')
+    expect(await stops($, 'It is dropped.')).toBeUndefined()
+    await replies($, 'm4', 'It is dropped.')
+    expect(await card($)).toBeNull()
+    // Made again, it is a film like any other: dropped before it is finished, it is gone.
+    await says($, 'make it after all')
+    await begins($, 'm5', 'make it after all')
+    for (const [turnId, text] of [['r3', 'make it after all'], ['r4', 'drop it']] as const) {
+      await resume($, film, text)
+      await $.turn.start({ text, turnId, agentId: film })
+    }
+    await replies($, 'm5', 'I am dropping it.')
+    await ends($, film, GONE)
+    expect(await card($)).toBeNull()
+  })
+}
+
+for (const names of [['preview-64', 'full-192', 'preview-80', 'full-240'], ['full-240', 'preview-80', 'full-192', 'preview-64'], ['full-240', 'full-192', 'preview-64', 'preview-80']]) {
+  test(`length 1: a new length’s full film is no preview, its folders listed as ${names.join(', ')}`, async ($, on) => {
+    const s = studio(on)
+    await begins($, 'm1')
+    const { agentId = '' } = await spawn($, 'Bottle')
+    const dir = folderOf(s, agentId)
+    for (const name of names) s.disk.set(`${dir}/${name}`, name === 'preview-80' ? every(80, SECOND, T0) : [])
+    await s.pass(90 * SECOND)
+    await render($, s, agentId)
+    await s.pass(10 * SECOND)
+    expect(await words($)).toBe('Drawing the pictures')
+    s.disk.set(`${dir}/full-240`, every(240, 10 * SECOND, s.at()))
+    await s.pass(41 * SECOND)
+    expect(await words($)).toMatch(/^Picture 4 of 240/)
+  })
+}
+
+for (const reply of [PREVIEW, `LOOK: ${SCRATCH}/look.png`]) {
+  test(`timed: pictures drawn before "${reply.slice(0, 7)}" are none of the full film’s`, async ($, on) => {
+    const s = studio(on)
+    await begins($, 'm1')
+    const { agentId = '' } = await spawn($, 'Bottle')
+    const dir = folderOf(s, agentId)
+    await render($, s, agentId, 'timing')
+    s.disk.set(`${dir}/timing`, every(2, 10 * SECOND, s.at()))
+    await s.pass(25 * SECOND)
+    await ends($, agentId, reply)
+    await resume($, agentId, 'make the full film now')
+    await $.turn.start({ text: 'make the full film now', turnId: 'r1', agentId })
+    await s.pass(5 * SECOND)
+    expect(await words($)).toBe('Getting started')
+    await render($, s, agentId)
+    s.disk.set(`${dir}/full-192`, every(192, 10 * SECOND, s.at()))
+    await s.pass(5 * SECOND)
+    expect(await words($)).toBe('Drawing the pictures')
+    await s.pass(36 * SECOND)
+    expect(await words($)).toMatch(/^Picture 4 of 192/)
+  })
+}
+
+for (const word of ['Drop it', 'Make it slower']) {
+  test(`early 4: a film finished before the answer "${word}" is not sent back while its agent wakes`, async ($, on) => {
+    const s = studio(on)
+    const { film, dir, answer } = await drawsEarly($, s)
+    s.disk.set(`${dir}/full-192`, every(192, 1, s.at()))
+    await s.pass(5 * SECOND)
+    await $.turn.start({ text: 'done', turnId: 'r2', agentId: film })
+    await ends($, film, 'STATUS: DONE\nFILES: bottle.mp4')
+    await answer(word)
+    await resume($, film, word)
+    expect(await stops($, 'On it.')).toBeUndefined()
+    await replies($, 'm2', 'On it.')
+    await $.turn.start({ text: word, turnId: 'r3', agentId: film })
+    await ends($, film, word === 'Drop it' ? GONE : 'STATUS: DONE\nFILES: bottle.mp4')
+    await begins($, 'm3', '')
+    // A film that lands again is owed its inspector as before.
+    if (word === 'Drop it') expect(await stops($, 'The film is dropped.')).toBeUndefined()
+    else expect(await stops($, 'Your film is ready.')).toContain('no inspector')
+  })
+}
