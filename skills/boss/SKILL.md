@@ -54,7 +54,7 @@ Each lives in this skill's base directory (the path shown when the skill loaded)
 - `outside-clis.md` — Outside CLIs, below.
 - `design.md` — a page or screen people see whose look is left open (step 1's Expert fill-in): the builder reads it, so give its full path in the brief; read it yourself only when you build that page inline.
 - `blender.md` — a film, clip or loop asked to look as real as a photo, or a 3D picture, never web page motion: read it before you pick the tool or ask anything.
-- `video.md` — "animate …", "make a video": any other film, one with real people, a product video, explainer, promo, moving logo, or no subject at all; never movement in their app (a button, menu or page). Read it before you pick the tool or ask anything.
+- `video.md` — "animate …", "make a video": any other film, one like a video they send, one with real people, a product video, explainer, promo, moving logo, or no subject at all; never movement in their app (a button, menu or page). Read it before you pick the tool or ask anything.
 - `motion.md` — movement they ask for on a web page ("animate my website", a moving first screen, a story that plays as you scroll), never a film or a button's feedback: the builder reads it before its first edit, so give its full path in the brief; read it yourself only when you build that page inline.
 - `terminal.md` — the user says "use the terminal" for a task (their words win, also for files in the open folder), or a connected app holds about 100 or more records to go through (by yourself never for files already on this machine). Look-ups only: an edit goes to a normal helper.
 

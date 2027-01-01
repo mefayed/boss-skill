@@ -14,6 +14,7 @@ Their own words about a style win. One that can't be made gives way to the next 
 
 - **Real as a photo**: a product or place by `blender.md`'s maker, KIT's sound, words by the drawn version below. Only when they ask for it or the best; say first: an hour or more.
 - **Real people** (moving, speaking, my clips or photos; also with none) → `real.md`.
+- **Like a video they send or name** → `like.md` first; it picks the way.
 - **Sung**: only when they ask for a song, jingle, singing or funny musical video; English, any style, by `KIT/song.md`. The song comes first: ask them to play it once.
 - **Movement on a web page**: `motion.md`. **In their app** ("animate this button"): ordinary code. **They name a tool**: that one (Remotion: say once that a company of more than 3 people must pay).
 
@@ -24,7 +25,7 @@ Their own words about a style win. One that can't be made gives way to the next 
 Check each time, before the questions; install nothing before a yes. Never `npx`: it goes online. Before the `hyperframes` commands here: `HYPERFRAMES_NO_TELEMETRY=1 HYPERFRAMES_NO_UPDATE_CHECK=1 DO_NOT_TRACK=1` (PowerShell: `$env:DO_NOT_TRACK=1;` …).
 
 1. `node --version` (22.21 or newer, else missing), `ffmpeg -version`, `hyperframes --version`, its drawing browser: `find ~/.cache/hyperframes/chrome -type f -name 'chrome-headless-shell*'` (never `hyperframes browser path`: it downloads one), and `node "KIT/setup.mjs" check`. No computer voice: `--silent`.
-2. Newest: `npm view hyperframes version`. Older here: one yes/no question with both versions, then `npm install -g hyperframes` and `hyperframes browser ensure`. No, or npm silent: use the one here and report it. KIT's versions stay fixed.
+2. Newest: `npm view hyperframes version`. Older here: one yes/no question with both versions, then `npm install -g hyperframes` and `hyperframes browser ensure`. No, or npm silent: use the one here and report it. KIT's versions stay fixed. For a video they like, also `hyperframes measure --help`: missing → this same question; still missing → go on, `like.md` says how.
 3. Something missing: one picker question, with the others: free programs on their computer, no account, each part's size and command, KIT's parts in one folder they can delete, `~/.cache/boss-film` (Windows: `%LOCALAPPDATA%\boss-film`; not Node, ffmpeg, HyperFrames). Yes: **with a voice** (`setup.mjs get`, 1.9 GB, once) or **words and music only** (`get --silent`, 77 MB, enough for another language or their own recording). Sung: `check --song`, `get --song` (3.8 GB, Windows 3.9, no speaking voice; if they say no or this computer can't: the usual voice and music). Run only that, then check again.
 
 Mac: `brew install node ffmpeg`. Windows: `winget install --id OpenJS.NodeJS.LTS -e`, `winget install --id Gyan.FFmpeg -e`. Linux: Node from https://nodejs.org, `sudo apt install ffmpeg`. Then: `npm install -g hyperframes`, `hyperframes browser ensure` (130 + 200 MB).
@@ -35,7 +36,7 @@ Old Node, the way it came (`which node`): `brew upgrade node`, `winget upgrade -
 
 ## Who makes it
 
-`boss:builder`, model opus, in the background, never inline. FACTS carries: `Before the first edit, read <full path of this file> from "For the maker" to the end`; KIT's full path; the subject, style, language and picks; for a sung film `KIT/song.md` to read too. Real people: that line names `real.md`, whole. FILES: a working folder in the scratchpad, kept for later changes, and the finished MP4 in REPO (no project: the folder they are in). It installs nothing.
+`boss:builder`, model opus, in the background, never inline. FACTS carries: `Before the first edit, read <full path of this file> from "For the maker" to the end`; KIT's full path; the subject, style, language and picks; for a sung film `KIT/song.md` to read too. Real people: that line names `real.md`, whole. A video they like: `like.md` to read too, the video's full path, what in it is theirs. FILES: a working folder in the scratchpad, kept for later changes, and the finished MP4 in REPO (no project: the folder they are in). It installs nothing.
 
 **Fresh eyes.** Before the long drawing the maker stops once with `STILLS: <path>`: planned, no failure, no inspector yet. Send `boss:viewer`, model opus, with only that path, what the film is for in one sentence, and `SCRATCH:` with an empty folder; never how or by whom it was made. Message the same maker its fixes word for word, or `GO`, also when no answer came. One round, never a second viewer, also after "just go". No such agent → `general-purpose`, model opus, with `agents/viewer.md` inlined.
 
